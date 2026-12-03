@@ -2,8 +2,10 @@
 """Read-only inspector for connected Amazon Kindle devices.
 
 Auto-discovers connected Kindle USB Mass Storage mounts across Windows, macOS,
-and Linux, parses firmware version information from ``system/version.txt``,
-checks storage capacity, inventories existing jailbreak/mod markers, and
+and Linux, extracts USB hardware serial prefixes / device codes (Vendor ID
+0x1949) without requiring the user to eject the Kindle, parses firmware version
+information from ``system/version.txt``, checks storage capacity and
+``system/.assets`` ad hints, inventories existing jailbreak/mod markers, and
 detects MTP-only Kindle devices when no Mass Storage mount is present.
 
 This script is strictly read-only and NEVER modifies any files on the Kindle.
@@ -31,6 +33,7 @@ EXIT_NOT_FOUND = 1
 EXIT_ERROR = 2
 
 AMAZON_USB_VENDOR_ID = "1949"
+AMAZON_USB_VENDOR_ID_DEC = "6473"
 
 # Known markers on a Kindle root filesystem.
 JAILBREAK_MARKERS: List[Tuple[str, str, str]] = [
@@ -49,6 +52,55 @@ JAILBREAK_MARKERS: List[Tuple[str, str, str]] = [
 ]
 
 
+def decode_kindle_serial(serial: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Decode a Kindle serial number into a masked prefix and model device code.
+
+    Follows official ``kindlemodding.org`` (``jailbreakFinder.js``) rules:
+    - Strip whitespace/hyphens and uppercase.
+    - Serials starting with ``G`` (``serial_version = 1``, 2015+ models):
+      3-character ``device_code`` is ``serial[3:6]`` (4th-6th chars, e.g.
+      ``G000K9...`` -> ``0K9``, ``G000DU...`` -> ``0DU``, ``G000PP...`` -> ``0PP``).
+    - Serials starting with hex ``0``-``9`` or ``A``-``F`` (``serial_version = 0``,
+      2007-2014 models):
+      2-character ``device_code`` is ``serial[2:4]`` (3rd-4th chars, e.g.
+      ``B024...`` -> ``24``, ``90C6...`` -> ``C6``).
+
+    Returns only the 8-character ``serial_prefix`` and a masked form (never the
+    raw full serial) so logs and JSON outputs avoid leaking full device serials.
+    """
+    if not serial:
+        return None
+
+    cleaned = re.sub(r"[\s-]+", "", str(serial)).upper()
+    if not re.fullmatch(r"[0-9A-Z]{6,24}", cleaned):
+        return None
+
+    first_char = cleaned[0]
+    serial_version: Optional[int] = None
+    device_code: Optional[str] = None
+
+    if first_char == "G":
+        serial_version = 1
+        if len(cleaned) >= 6:
+            device_code = cleaned[3:6]
+    elif first_char in "0123456789ABCDEF":
+        serial_version = 0
+        if len(cleaned) >= 4:
+            device_code = cleaned[2:4]
+    else:
+        return None
+
+    prefix = cleaned[:8]
+    masked = prefix + ("*" * max(0, len(cleaned) - len(prefix)))
+    return {
+        "serial_prefix": prefix,
+        "serial_masked": masked,
+        "serial_version": serial_version,
+        "device_code": device_code,
+        "serial_length": len(cleaned),
+    }
+
+
 def _is_obvious_host_os_root(path: Path) -> bool:
     """Return True if *path* looks like a host operating system root or home dir."""
     try:
@@ -56,25 +108,21 @@ def _is_obvious_host_os_root(path: Path) -> bool:
     except OSError:
         resolved = path
 
-    # Root of POSIX filesystem
     if str(resolved) == "/":
         return True
 
-    # Windows system drive root (typically C:\)
     sys_drive = os.environ.get("SystemDrive", "C:").upper()
     if platform.system() == "Windows":
         norm = str(resolved).rstrip("\\/").upper()
         if norm == sys_drive:
             return True
 
-    # User home directory
     try:
         if resolved == Path.home().resolve():
             return True
     except OSError:
         pass
 
-    # OS markers that will never exist on a Kindle USB drive
     os_markers = [
         resolved / "Windows" / "System32",
         resolved / "Program Files",
@@ -157,11 +205,9 @@ def _get_windows_candidate_drives() -> List[Path]:
     candidates: List[Path] = []
     try:
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        # Suppress critical error popups (e.g., empty card reader drives)
         kernel32.SetErrorMode(0x0001)
         bitmask = kernel32.GetLogicalDrives()
-        # Drive types: 2 = REMOVABLE, 3 = FIXED
-        allowed_types = {2, 3}
+        allowed_types = {2, 3}  # REMOVABLE, FIXED
         for idx, letter in enumerate(string.ascii_uppercase):
             if letter in ("A", "B", "C"):
                 continue
@@ -172,7 +218,6 @@ def _get_windows_candidate_drives() -> List[Path]:
                     candidates.append(Path(root_str))
         return candidates
     except Exception:
-        # Fallback if ctypes call is unavailable
         for letter in string.ascii_uppercase[3:]:
             root = Path(f"{letter}:\\")
             try:
@@ -193,7 +238,6 @@ def _get_macos_candidate_mounts() -> List[Path]:
     try:
         for entry in sorted(volumes.iterdir(), key=lambda p: p.name.lower()):
             if not entry.is_dir() or entry.is_symlink():
-                # Skip root symlink like /Volumes/Macintosh HD
                 continue
             if entry.name.lower().startswith("kindle"):
                 prioritized.append(entry)
@@ -229,7 +273,6 @@ def _get_linux_candidate_mounts() -> List[Path]:
     _add_children(Path("/run/media"), depth=2)
     _add_children(Path("/mnt"), depth=1)
 
-    # Prioritize mounts named Kindle*
     candidates.sort(key=lambda p: (0 if "kindle" in p.name.lower() else 1, p.name.lower()))
     return candidates
 
@@ -253,7 +296,11 @@ def discover_kindle_mounts(system_name: Optional[str] = None) -> List[Path]:
 
 
 def parse_version_txt(content: str) -> Dict[str, Optional[str]]:
-    """Parse ``system/version.txt`` content into firmware version and build metadata."""
+    """Parse ``system/version.txt`` content into firmware version and build metadata.
+
+    Normalizes spaced numeric build numbers such as ``(409749 002)`` cleanly into
+    ``409749002``.
+    """
     cleaned = content.strip()
     if not cleaned:
         return {
@@ -269,13 +316,26 @@ def parse_version_txt(content: str) -> Dict[str, Optional[str]]:
     fw_match = re.search(r"\b(\d+\.\d+(?:\.\d+){1,4})\b", cleaned)
     firmware_version = fw_match.group(1) if fw_match else None
 
-    # Match parenthesized build info such as (4099860001) or (~~otaVersion~~)
+    # Match parenthesized build info such as (4099860001), (409749 002), or (~~otaVersion~~)
     paren_match = re.search(r"\(([^)]+)\)", first_line)
     build_info = paren_match.group(1).strip() if paren_match else None
 
-    # Extract numeric build ID if present
-    num_build_match = re.search(r"\b(\d{6,})\b", build_info or cleaned)
-    build_number = num_build_match.group(1) if num_build_match else None
+    build_number: Optional[str] = None
+    if build_info and re.fullmatch(r"[\d\s]+", build_info):
+        collapsed = re.sub(r"\s+", "", build_info)
+        build_info = collapsed
+        if len(collapsed) >= 6:
+            build_number = collapsed
+    else:
+        search_target = build_info or cleaned
+        spaced_digits = re.search(r"\b(\d+(?:\s+\d+)+)\b", search_target)
+        if spaced_digits:
+            collapsed = re.sub(r"\s+", "", spaced_digits.group(1))
+            if len(collapsed) >= 6:
+                build_number = collapsed
+        if build_number is None:
+            num_build_match = re.search(r"\b(\d{6,})\b", search_target)
+            build_number = num_build_match.group(1) if num_build_match else None
 
     return {
         "raw": cleaned[:500],
@@ -340,6 +400,24 @@ def _read_storage_info(kindle_path: Path) -> Dict[str, Any]:
         }
 
 
+def _scan_ad_assets(kindle_path: Path) -> Dict[str, Any]:
+    """Check whether ``system/.assets`` exists and is non-empty (lockscreen ad hint)."""
+    assets_dir = kindle_path / "system" / ".assets"
+    exists = False
+    entry_count = 0
+    try:
+        if assets_dir.is_dir():
+            exists = True
+            entry_count = sum(1 for _ in assets_dir.iterdir())
+    except OSError:
+        pass
+    return {
+        "assets_dir_found": exists,
+        "entry_count": entry_count,
+        "has_ad_assets": exists and entry_count > 0,
+    }
+
+
 def _scan_markers(kindle_path: Path) -> Dict[str, Any]:
     """Scan *kindle_path* for known jailbreak, mod, staged payload, and OTA filler markers."""
     detected: List[Dict[str, str]] = []
@@ -362,7 +440,6 @@ def _scan_markers(kindle_path: Path) -> Dict[str, Any]:
         except OSError:
             continue
 
-    # Also check for root-level JAILBROKEN.txt or KUAL booklets inside documents/
     extra_checks = [
         ("JAILBROKEN.txt", "jailbreak", "Root jailbreak marker file"),
         ("jb.sh", "staged_payload", "Staged jb.sh jailbreak script"),
@@ -452,6 +529,313 @@ def _scan_documents_summary(kindle_path: Path) -> Dict[str, Any]:
     return summary
 
 
+# ---------------------------------------------------------------------------
+# Cross-platform USB serial extraction (Vendor ID 0x1949 / Amazon Kindle)
+# ---------------------------------------------------------------------------
+
+
+def _parse_macos_ioreg_usb_serials(output: str) -> List[Dict[str, Any]]:
+    """Parse ``ioreg -p IOUSB -l -w 0`` output for Amazon (0x1949 / 6473) serials."""
+    results: List[Dict[str, Any]] = []
+    seen_prefixes = set()
+
+    # Split into per-device property blocks
+    blocks = re.split(r"(?=\+-o\s+)", output)
+    for block in blocks:
+        has_amazon_vendor = bool(
+            re.search(
+                r'"idVendor"\s*=\s*(?:6473|0x1949)\b',
+                block,
+                flags=re.IGNORECASE,
+            )
+        )
+        if not has_amazon_vendor:
+            continue
+
+        serial_match = re.search(
+            r'"(?:USB Serial Number|kUSBSerialNumberString|Serial Number)"\s*=\s*"([^"]+)"',
+            block,
+        )
+        if not serial_match:
+            continue
+
+        decoded = decode_kindle_serial(serial_match.group(1))
+        if not decoded:
+            continue
+
+        prefix = decoded["serial_prefix"]
+        if prefix in seen_prefixes:
+            continue
+        seen_prefixes.add(prefix)
+
+        prod_match = re.search(
+            r'"(?:USB Product Name|kUSBProductString)"\s*=\s*"([^"]+)"',
+            block,
+        )
+        entry = dict(decoded)
+        entry["product"] = prod_match.group(1).strip() if prod_match else "Amazon Kindle"
+        entry["source"] = "macos_ioreg"
+        results.append(entry)
+
+    return results
+
+
+def _parse_macos_system_profiler_serials(output: str) -> List[Dict[str, Any]]:
+    """Parse ``system_profiler SPUSBDataType`` output for Amazon (0x1949) serials."""
+    results: List[Dict[str, Any]] = []
+    seen_prefixes = set()
+
+    current_product: Optional[str] = None
+    current_is_amazon = False
+    current_serial: Optional[str] = None
+
+    def _flush() -> None:
+        if not current_is_amazon or not current_serial:
+            return
+        decoded = decode_kindle_serial(current_serial)
+        if not decoded:
+            return
+        prefix = decoded["serial_prefix"]
+        if prefix in seen_prefixes:
+            return
+        seen_prefixes.add(prefix)
+        entry = dict(decoded)
+        entry["product"] = current_product or "Amazon Kindle"
+        entry["source"] = "macos_system_profiler"
+        results.append(entry)
+
+    for raw_line in output.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        # Device headers end with ':' and have no value after ':'
+        if stripped.endswith(":") and ":" not in stripped[:-1]:
+            _flush()
+            current_product = stripped[:-1].strip()
+            current_is_amazon = False
+            current_serial = None
+            continue
+
+        if re.match(r"Vendor ID\s*:", stripped, flags=re.IGNORECASE):
+            if re.search(r"0x1949\b", stripped, flags=re.IGNORECASE):
+                current_is_amazon = True
+        elif re.match(r"Serial Number\s*:", stripped, flags=re.IGNORECASE):
+            val = stripped.split(":", 1)[1].strip()
+            if val:
+                current_serial = val
+
+    _flush()
+    return results
+
+
+def _extract_serial_from_windows_pnp_id(pnp_id: str) -> Optional[str]:
+    """Extract a Kindle serial token from a Windows PnP / USBSTOR InstanceId."""
+    if not pnp_id or "\\" not in pnp_id:
+        return None
+    tail = pnp_id.rsplit("\\", 1)[-1].strip()
+    if not tail:
+        return None
+    # Windows USBSTOR IDs often end in '&0' (e.g. G000K91234567890&0), while
+    # auto-generated hub instance IDs look like '7&1a2b3c4d&0&2' (short first token).
+    candidate = tail.split("&", 1)[0].strip()
+    if len(candidate) < 10:
+        return None
+    return candidate
+
+
+def _parse_windows_usb_serials(raw_json: str) -> List[Dict[str, Any]]:
+    """Parse JSON returned from Windows PnP/WMI queries into decoded Kindle serials."""
+    text = (raw_json or "").strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return []
+
+    items = parsed if isinstance(parsed, list) else [parsed]
+    results: List[Dict[str, Any]] = []
+    seen_prefixes = set()
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+
+        candidates: List[str] = []
+        serial_num = str(item.get("SerialNumber") or "").strip()
+        if serial_num:
+            candidates.append(serial_num)
+
+        for id_key in ("InstanceId", "PNPDeviceID"):
+            id_val = str(item.get(id_key) or "").strip()
+            extracted = _extract_serial_from_windows_pnp_id(id_val)
+            if extracted:
+                candidates.append(extracted)
+
+        for cand in candidates:
+            decoded = decode_kindle_serial(cand)
+            if not decoded or decoded["serial_length"] < 10:
+                continue
+            prefix = decoded["serial_prefix"]
+            if prefix in seen_prefixes:
+                continue
+            seen_prefixes.add(prefix)
+            entry = dict(decoded)
+            entry["product"] = str(
+                item.get("FriendlyName") or item.get("Model") or "Amazon Kindle"
+            ).strip()
+            entry["source"] = "windows_pnp"
+            results.append(entry)
+            break
+
+    return results
+
+
+def _scan_linux_sysfs_usb_serials(
+    sysfs_root: Path = Path("/sys/bus/usb/devices"),
+) -> List[Dict[str, Any]]:
+    """Scan ``/sys/bus/usb/devices/*/idVendor`` for ``1949`` and read sibling ``serial``."""
+    results: List[Dict[str, Any]] = []
+    seen_prefixes = set()
+    if not sysfs_root.is_dir():
+        return results
+
+    try:
+        entries = sorted(sysfs_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return results
+
+    for dev_dir in entries:
+        vendor_file = dev_dir / "idVendor"
+        serial_file = dev_dir / "serial"
+        try:
+            if not vendor_file.is_file():
+                continue
+            vendor = vendor_file.read_text(encoding="utf-8", errors="replace").strip().lower()
+            if vendor != AMAZON_USB_VENDOR_ID:
+                continue
+            if not serial_file.is_file():
+                continue
+            raw_serial = serial_file.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+
+        decoded = decode_kindle_serial(raw_serial)
+        if not decoded:
+            continue
+        prefix = decoded["serial_prefix"]
+        if prefix in seen_prefixes:
+            continue
+        seen_prefixes.add(prefix)
+
+        product = "Amazon Kindle"
+        prod_file = dev_dir / "product"
+        try:
+            if prod_file.is_file():
+                prod_val = prod_file.read_text(encoding="utf-8", errors="replace").strip()
+                if prod_val:
+                    product = prod_val
+        except OSError:
+            pass
+
+        entry = dict(decoded)
+        entry["product"] = product
+        entry["source"] = "linux_sysfs"
+        results.append(entry)
+
+    return results
+
+
+def probe_usb_kindle_serials(system_name: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Query the host OS USB bus for connected Amazon Kindle serial numbers (read-only)."""
+    os_name = system_name or platform.system()
+
+    if os_name == "Darwin":
+        try:
+            proc = subprocess.run(
+                ["ioreg", "-p", "IOUSB", "-l", "-w", "0"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            serials = _parse_macos_ioreg_usb_serials(proc.stdout or "")
+            if serials:
+                return serials
+        except Exception:
+            pass
+
+        try:
+            proc = subprocess.run(
+                ["system_profiler", "SPUSBDataType"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+            return _parse_macos_system_profiler_serials(proc.stdout or "")
+        except Exception:
+            return []
+
+    if os_name == "Windows":
+        ps_cmd = (
+            "$items = @(); "
+            "$pnp = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_1949' -or $_.FriendlyName -match 'Kindle' } | "
+            "Select-Object FriendlyName, InstanceId; "
+            "if ($pnp) { $items += $pnp }; "
+            "$disks = Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.PNPDeviceID -match 'KINDLE|VID_1949' -or $_.Model -match 'Kindle' } | "
+            "Select-Object Model, PNPDeviceID, SerialNumber; "
+            "if ($disks) { $items += $disks }; "
+            "if ($items.Count -gt 0) { $items | ConvertTo-Json -Compress }"
+        )
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+            return _parse_windows_usb_serials(proc.stdout or "")
+        except Exception:
+            return []
+
+    return _scan_linux_sysfs_usb_serials()
+
+
+def _empty_device_identity() -> Dict[str, Any]:
+    return {
+        "detected": False,
+        "serial_prefix": None,
+        "serial_masked": None,
+        "serial_version": None,
+        "device_code": None,
+        "product": None,
+        "source": None,
+    }
+
+
+def _attach_device_identity(
+    kindle_report: Dict[str, Any],
+    usb_serials: List[Dict[str, Any]],
+) -> None:
+    """Attach USB-inferred serial prefix & device code to a single Kindle report."""
+    if len(usb_serials) == 1:
+        info = dict(usb_serials[0])
+        info["detected"] = True
+        kindle_report["device_identity"] = info
+    elif len(usb_serials) > 1:
+        info = dict(usb_serials[0])
+        info["detected"] = True
+        info["ambiguous"] = True
+        info["candidates"] = usb_serials
+        kindle_report["device_identity"] = info
+    else:
+        kindle_report["device_identity"] = _empty_device_identity()
+
+
 def probe_mtp_or_usb_kindle(system_name: Optional[str] = None) -> Dict[str, Any]:
     """Check for a connected Kindle via MTP / USB device queries when no drive is mounted.
 
@@ -462,6 +846,7 @@ def probe_mtp_or_usb_kindle(system_name: Optional[str] = None) -> Dict[str, Any]
         "mtp_detected": False,
         "usb_kindle_detected": False,
         "devices": [],
+        "device_identities": [],
         "guidance": [],
         "probe_method": None,
         "probe_error": None,
@@ -505,6 +890,7 @@ def probe_mtp_or_usb_kindle(system_name: Optional[str] = None) -> Dict[str, Any]
                     info["usb_kindle_detected"] = True
                     if dclass.upper() == "WPD" or "MTP" in fname.upper() or "WPD" in iid.upper():
                         info["mtp_detected"] = True
+                info["device_identities"] = _parse_windows_usb_serials(output)
         except Exception as exc:
             info["probe_error"] = str(exc)
 
@@ -541,12 +927,11 @@ def probe_mtp_or_usb_kindle(system_name: Optional[str] = None) -> Dict[str, Any]
             text = proc.stdout or ""
             if re.search(r"0x1949|Kindle", text, flags=re.IGNORECASE):
                 info["usb_kindle_detected"] = True
-                # If USB sees Amazon 0x1949/Kindle on macOS without a /Volumes mount,
-                # it is very commonly an MTP-only 2024+ Kindle / Scribe / Colorsoft.
                 info["mtp_detected"] = True
                 for line in text.splitlines():
                     if re.search(r"Kindle|0x1949", line, flags=re.IGNORECASE):
                         info["devices"].append({"summary": line.strip()})
+                info["device_identities"] = _parse_macos_system_profiler_serials(text)
         except Exception as exc:
             info["probe_error"] = str(exc)
 
@@ -579,7 +964,10 @@ def probe_mtp_or_usb_kindle(system_name: Optional[str] = None) -> Dict[str, Any]
         except Exception as exc:
             info["probe_error"] = str(exc)
 
-        # Check GVFS MTP mounts under /run/user/<uid>/gvfs
+        info["device_identities"] = _scan_linux_sysfs_usb_serials()
+        if info["device_identities"]:
+            info["usb_kindle_detected"] = True
+
         try:
             uid = os.getuid() if hasattr(os, "getuid") else None
             if uid is not None:
@@ -611,14 +999,18 @@ def inspect_mount(kindle_path: Path) -> Dict[str, Any]:
     storage_info = _read_storage_info(resolved)
     markers_info = _scan_markers(resolved)
     docs_summary = _scan_documents_summary(resolved)
+    ad_assets = _scan_ad_assets(resolved)
 
     return {
         "mount_path": str(resolved),
         "is_kindle_mount": is_kindle,
         "mount_markers": mount_markers,
+        "device_identity": _empty_device_identity(),
         "firmware": version_info,
         "storage": storage_info,
         "documents": docs_summary,
+        "has_ad_assets": ad_assets["has_ad_assets"],
+        "ad_assets": ad_assets,
         "markers": markers_info,
     }
 
@@ -635,6 +1027,7 @@ def run_inspection(
         "found": False,
         "mtp_detected": False,
         "usb_kindle_detected": False,
+        "usb_devices": [],
         "kindles": [],
         "mtp_probe": None,
         "warnings": [],
@@ -651,6 +1044,12 @@ def run_inspection(
             return EXIT_ERROR, report
 
         inspected = inspect_mount(target)
+        if probe_usb:
+            usb_serials = probe_usb_kindle_serials(system_name=os_name)
+            report["usb_devices"] = usb_serials
+            if usb_serials:
+                report["usb_kindle_detected"] = True
+            _attach_device_identity(inspected, usb_serials)
         report["kindles"].append(inspected)
         if not inspected["is_kindle_mount"]:
             report["warnings"].append(
@@ -662,17 +1061,23 @@ def run_inspection(
 
     mounts = discover_kindle_mounts(system_name=os_name)
     if mounts:
+        usb_serials = probe_usb_kindle_serials(system_name=os_name) if probe_usb else []
+        report["usb_devices"] = usb_serials
+        if usb_serials:
+            report["usb_kindle_detected"] = True
         for mount in mounts:
-            report["kindles"].append(inspect_mount(mount))
+            inspected = inspect_mount(mount)
+            _attach_device_identity(inspected, usb_serials)
+            report["kindles"].append(inspected)
         report["found"] = True
         return EXIT_OK, report
 
-    # No USB Mass Storage Kindle found -> optionally probe for MTP/USB Kindle
     if probe_usb:
         probe = probe_mtp_or_usb_kindle(system_name=os_name)
         report["mtp_probe"] = probe
         report["mtp_detected"] = bool(probe.get("mtp_detected"))
         report["usb_kindle_detected"] = bool(probe.get("usb_kindle_detected"))
+        report["usb_devices"] = list(probe.get("device_identities") or [])
     else:
         report["warnings"].append("USB/MTP probe skipped (--no-usb-probe).")
 
@@ -699,6 +1104,12 @@ def format_human_report(report: Dict[str, Any]) -> str:
             lines.append("MTP Status: MTP Kindle device detected (no filesystem drive mount).")
         elif report.get("usb_kindle_detected"):
             lines.append("USB Status: Amazon Kindle USB device detected, but not mounted as Mass Storage.")
+        usb_devs = report.get("usb_devices") or []
+        for udev in usb_devs:
+            lines.append(
+                f"USB Serial Identity: prefix={udev.get('serial_prefix')} "
+                f"device_code={udev.get('device_code')} ({udev.get('product')})"
+            )
         probe = report.get("mtp_probe") or {}
         devices = probe.get("devices") or []
         if devices:
@@ -724,6 +1135,15 @@ def format_human_report(report: Dict[str, Any]) -> str:
             f"Valid Kindle Mount: {'Yes' if k['is_kindle_mount'] else 'No (check path)'} "
             f"(markers: {', '.join(k['mount_markers']) or 'none'})"
         )
+
+        ident = k.get("device_identity") or {}
+        if ident.get("detected"):
+            lines.append(
+                f"USB Device Identity: prefix={ident.get('serial_prefix')} | "
+                f"device_code={ident.get('device_code')} | source={ident.get('source')}"
+            )
+        else:
+            lines.append("USB Device Identity: Not detected over USB")
 
         fw = k["firmware"]
         if fw.get("version_file_found"):
@@ -762,6 +1182,12 @@ def format_human_report(report: Dict[str, Any]) -> str:
         else:
             lines.append("Documents: documents/ folder not found")
 
+        ad_info = k.get("ad_assets") or {}
+        if k.get("has_ad_assets"):
+            lines.append(f"Ad Assets (system/.assets): Present ({ad_info.get('entry_count', 0)} items)")
+        else:
+            lines.append("Ad Assets (system/.assets): Empty or absent")
+
         mk = k["markers"]
         lines.append(
             f"Existing Jailbreak/Mods Likely: {'Yes' if mk['already_jailbroken_likely'] else 'No'}"
@@ -789,8 +1215,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="inspect_kindle.py",
         description=(
             "Read-only inspector for connected Kindle USB drives. "
-            "Auto-discovers Kindle mounts on Windows, macOS, and Linux, parses "
-            "system/version.txt, checks free space, and detects existing mods or MTP mode."
+            "Auto-discovers Kindle mounts on Windows, macOS, and Linux, extracts "
+            "USB serial prefix/device code (Vendor ID 0x1949), parses system/version.txt, "
+            "checks free space and ad assets, and detects existing mods or MTP mode."
         ),
     )
     parser.add_argument(
@@ -807,7 +1234,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-usb-probe",
         action="store_true",
-        help="Skip OS USB/MTP device probing when no Mass Storage mount is found.",
+        help="Skip OS USB/MTP device probing (and USB serial lookup) for offline/fast runs.",
     )
     return parser
 

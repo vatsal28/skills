@@ -107,6 +107,15 @@ class TestInspectKindle(unittest.TestCase):
         self.assertEqual(parsed["build_info"], "4099860001")
         self.assertEqual(parsed["build_number"], "4099860001")
 
+        # Spaced build numbers like (409749 002) or (409749 0002)
+        parsed_spaced = inspect_kindle.parse_version_txt("Kindle 5.16.2.1.1 (409749 002)")
+        self.assertEqual(parsed_spaced["firmware_version"], "5.16.2.1.1")
+        self.assertEqual(parsed_spaced["build_info"], "409749002")
+        self.assertEqual(parsed_spaced["build_number"], "409749002")
+
+        parsed_spaced10 = inspect_kindle.parse_version_txt("Kindle 5.16.2.1.1 (409749 0002)")
+        self.assertEqual(parsed_spaced10["build_number"], "4097490002")
+
         parsed2 = inspect_kindle.parse_version_txt("Kindle 5.18.1 (~~otaVersion~~)")
         self.assertEqual(parsed2["firmware_version"], "5.18.1")
         self.assertEqual(parsed2["build_info"], "~~otaVersion~~")
@@ -115,6 +124,185 @@ class TestInspectKindle(unittest.TestCase):
         parsed3 = inspect_kindle.parse_version_txt("")
         self.assertIsNone(parsed3["firmware_version"])
         self.assertIsNone(parsed3["build_info"])
+
+    def test_decode_kindle_serial(self):
+        # G-series (serial_version=1): 3-char device code at chars 3:6
+        k8_k9 = inspect_kindle.decode_kindle_serial("G000K91234567890")
+        self.assertEqual(k8_k9["serial_version"], 1)
+        self.assertEqual(k8_k9["device_code"], "0K9")
+        self.assertEqual(k8_k9["serial_prefix"], "G000K912")
+        self.assertEqual(k8_k9["serial_masked"], "G000K912********")
+        self.assertNotIn("34567890", json.dumps(k8_k9))
+
+        k8_du = inspect_kindle.decode_kindle_serial("g000 du12 3456 7890")
+        self.assertEqual(k8_du["device_code"], "0DU")
+        self.assertEqual(k8_du["serial_prefix"], "G000DU12")
+
+        pw4 = inspect_kindle.decode_kindle_serial("G000PP0012345678")
+        self.assertEqual(pw4["device_code"], "0PP")
+
+        kt6 = inspect_kindle.decode_kindle_serial("G093KM0012345678")
+        self.assertEqual(kt6["device_code"], "3KM")
+
+        # Hex-series (serial_version=0): 2-char device code at chars 2:4
+        pw1 = inspect_kindle.decode_kindle_serial("B024123456789012")
+        self.assertEqual(pw1["serial_version"], 0)
+        self.assertEqual(pw1["device_code"], "24")
+        self.assertEqual(pw1["serial_prefix"], "B0241234")
+
+        kt2 = inspect_kindle.decode_kindle_serial("90C6123456789012")
+        self.assertEqual(kt2["serial_version"], 0)
+        self.assertEqual(kt2["device_code"], "C6")
+
+        # Invalid inputs rejected cleanly
+        self.assertIsNone(inspect_kindle.decode_kindle_serial(""))
+        self.assertIsNone(inspect_kindle.decode_kindle_serial("SHORT"))
+        self.assertIsNone(inspect_kindle.decode_kindle_serial("Z000K91234567890"))
+        self.assertIsNone(inspect_kindle.decode_kindle_serial("7&1A2B3C&0"))
+
+    def test_macos_ioreg_and_system_profiler_serial_parsing(self):
+        ioreg_sample = (
+            "+-o Apple Internal Keyboard@14400000  <class IOUSBHostDevice>\n"
+            "  {\n"
+            '    "idVendor" = 1452\n'
+            '    "USB Serial Number" = "APPLE1234567890"\n'
+            "  }\n"
+            "+-o Kindle Internal Storage@14100000  <class IOUSBHostDevice>\n"
+            "  {\n"
+            '    "idVendor" = 6473\n'
+            '    "idProduct" = 4\n'
+            '    "USB Product Name" = "Kindle Internal Storage"\n'
+            '    "USB Serial Number" = "G000K91234567890"\n'
+            "  }\n"
+        )
+        parsed_ioreg = inspect_kindle._parse_macos_ioreg_usb_serials(ioreg_sample)
+        self.assertEqual(len(parsed_ioreg), 1)
+        self.assertEqual(parsed_ioreg[0]["device_code"], "0K9")
+        self.assertEqual(parsed_ioreg[0]["serial_prefix"], "G000K912")
+        self.assertEqual(parsed_ioreg[0]["source"], "macos_ioreg")
+
+        spusb_sample = (
+            "USB:\n"
+            "    USB 3.1 Bus:\n"
+            "        Some Hub:\n"
+            "          Vendor ID: 0x05ac (Apple Inc.)\n"
+            "          Serial Number: 999999999999\n"
+            "        Kindle Internal Storage:\n"
+            "          Product ID: 0x0004\n"
+            "          Vendor ID: 0x1949  (Amazon.com, Inc.)\n"
+            "          Serial Number: G000PP9988776655\n"
+        )
+        parsed_sp = inspect_kindle._parse_macos_system_profiler_serials(spusb_sample)
+        self.assertEqual(len(parsed_sp), 1)
+        self.assertEqual(parsed_sp[0]["device_code"], "0PP")
+        self.assertEqual(parsed_sp[0]["serial_prefix"], "G000PP99")
+        self.assertEqual(parsed_sp[0]["source"], "macos_system_profiler")
+
+    def test_windows_usb_serial_parsing(self):
+        sample_json = json.dumps(
+            [
+                {
+                    "FriendlyName": "USB Composite Device",
+                    "InstanceId": "USB\\VID_1949&PID_0004\\7&1A2B3C4D&0&2",
+                },
+                {
+                    "FriendlyName": "Kindle Internal Storage",
+                    "InstanceId": "USB\\VID_1949&PID_0004\\G000K91234567890",
+                },
+                {
+                    "Model": "Kindle Internal Storage USB Device",
+                    "PNPDeviceID": "USBSTOR\\DISK&VEN_KINDLE&PROD_INTERNAL_STORAGE&REV_0100\\G000K91234567890&0",
+                    "SerialNumber": "G000K91234567890",
+                },
+            ]
+        )
+        parsed = inspect_kindle._parse_windows_usb_serials(sample_json)
+        # Hub auto-id ignored and duplicate serial deduplicated
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["device_code"], "0K9")
+        self.assertEqual(parsed[0]["serial_prefix"], "G000K912")
+        self.assertEqual(parsed[0]["source"], "windows_pnp")
+
+    def test_linux_sysfs_usb_serial_scanning(self):
+        sysfs = self.tmp_path / "sys_usb"
+        other_dev = sysfs / "1-1"
+        other_dev.mkdir(parents=True)
+        (other_dev / "idVendor").write_text("05ac\n", encoding="utf-8")
+        (other_dev / "serial").write_text("B024123456789012\n", encoding="utf-8")
+
+        kindle_dev = sysfs / "1-2"
+        kindle_dev.mkdir(parents=True)
+        (kindle_dev / "idVendor").write_text("1949\n", encoding="utf-8")
+        (kindle_dev / "serial").write_text("G000DU5566778899\n", encoding="utf-8")
+        (kindle_dev / "product").write_text("Kindle Internal Storage\n", encoding="utf-8")
+
+        parsed = inspect_kindle._scan_linux_sysfs_usb_serials(sysfs_root=sysfs)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["device_code"], "0DU")
+        self.assertEqual(parsed[0]["serial_prefix"], "G000DU55")
+        self.assertEqual(parsed[0]["product"], "Kindle Internal Storage")
+        self.assertEqual(parsed[0]["source"], "linux_sysfs")
+
+    def test_has_ad_assets_and_ums_usb_serial_attachment(self):
+        kindle = create_mock_kindle(self.tmp_path / "ad_kindle")
+        # Absent system/.assets -> has_ad_assets is False
+        code0, out0, _ = run_cli_in_process(
+            inspect_kindle, ["--path", str(kindle), "--no-usb-probe", "--json"]
+        )
+        self.assertEqual(code0, 0)
+        d0 = json.loads(out0)
+        self.assertFalse(d0["kindles"][0]["has_ad_assets"])
+        self.assertFalse(d0["kindles"][0]["device_identity"]["detected"])
+
+        # Empty system/.assets -> still False
+        assets_dir = kindle / "system" / ".assets"
+        assets_dir.mkdir()
+        code1, out1, _ = run_cli_in_process(
+            inspect_kindle, ["--path", str(kindle), "--no-usb-probe", "--json"]
+        )
+        self.assertEqual(code1, 0)
+        self.assertFalse(json.loads(out1)["kindles"][0]["has_ad_assets"])
+
+        # Non-empty system/.assets -> True + USB serial attached on UMS mount
+        (assets_dir / "ad1").mkdir()
+        fake_usb_serial = [
+            {
+                "serial_prefix": "G000K912",
+                "serial_masked": "G000K912********",
+                "serial_version": 1,
+                "device_code": "0K9",
+                "serial_length": 16,
+                "product": "Kindle Internal Storage",
+                "source": "macos_ioreg",
+            }
+        ]
+        with mock.patch.object(inspect_kindle, "discover_kindle_mounts", return_value=[kindle]):
+            with mock.patch.object(inspect_kindle, "probe_usb_kindle_serials", return_value=fake_usb_serial):
+                code2, report = inspect_kindle.run_inspection(
+                    explicit_path=None, probe_usb=True, system_name="Darwin"
+                )
+        self.assertEqual(code2, 0)
+        k = report["kindles"][0]
+        self.assertTrue(k["has_ad_assets"])
+        self.assertEqual(k["ad_assets"]["entry_count"], 1)
+        self.assertTrue(k["device_identity"]["detected"])
+        self.assertEqual(k["device_identity"]["device_code"], "0K9")
+        self.assertEqual(k["device_identity"]["serial_prefix"], "G000K912")
+
+    def test_no_usb_probe_skips_os_subprocesses(self):
+        kindle = create_mock_kindle(self.tmp_path / "offline_kindle")
+        with mock.patch.object(
+            inspect_kindle.subprocess,
+            "run",
+            side_effect=AssertionError("subprocess.run must not be called with --no-usb-probe"),
+        ):
+            code, stdout, _ = run_cli_in_process(
+                inspect_kindle, ["--path", str(kindle), "--no-usb-probe", "--json"]
+            )
+        self.assertEqual(code, 0)
+        data = json.loads(stdout)
+        self.assertEqual(data["usb_devices"], [])
+        self.assertFalse(data["kindles"][0]["device_identity"]["detected"])
 
     def test_is_kindle_mount_detection_and_host_rejection(self):
         kindle = create_mock_kindle(self.tmp_path / "mock_kindle")
@@ -149,7 +337,7 @@ class TestInspectKindle(unittest.TestCase):
         )
 
         code, stdout, stderr = run_cli_in_process(
-            inspect_kindle, ["--path", str(kindle), "--json"]
+            inspect_kindle, ["--path", str(kindle), "--no-usb-probe", "--json"]
         )
         self.assertEqual(code, 0, msg=stderr)
         data = json.loads(stdout)
@@ -175,7 +363,7 @@ class TestInspectKindle(unittest.TestCase):
     def test_inspect_modded_kindle_markers_and_human_output(self):
         kindle = create_mock_kindle(self.tmp_path / "modded_kindle", with_mods=True)
         code, stdout, _ = run_cli_in_process(
-            inspect_kindle, ["--path", str(kindle), "--json"]
+            inspect_kindle, ["--path", str(kindle), "--no-usb-probe", "--json"]
         )
         self.assertEqual(code, 0)
         data = json.loads(stdout)
@@ -196,7 +384,9 @@ class TestInspectKindle(unittest.TestCase):
             self.assertIn(expected, markers["detected_paths"])
 
         # Human-readable report renders cleanly
-        code_h, out_h, _ = run_cli_in_process(inspect_kindle, ["--path", str(kindle)])
+        code_h, out_h, _ = run_cli_in_process(
+            inspect_kindle, ["--path", str(kindle), "--no-usb-probe"]
+        )
         self.assertEqual(code_h, 0)
         self.assertIn("5.16.2.1.1", out_h)
         self.assertIn("Existing Jailbreak/Mods Likely: Yes", out_h)
@@ -208,7 +398,7 @@ class TestInspectKindle(unittest.TestCase):
                 "FriendlyName": "Kindle Paperwhite (MTP)",
                 "Class": "WPD",
                 "Status": "OK",
-                "InstanceId": "USB\\VID_1949&PID_9981\\G00123456789",
+                "InstanceId": "USB\\VID_1949&PID_9981\\G093KM1234567890",
             }
         )
         fake_proc = mock.Mock(stdout=fake_ps_out, stderr="", returncode=0)
@@ -223,6 +413,8 @@ class TestInspectKindle(unittest.TestCase):
         self.assertFalse(report["found"])
         self.assertTrue(report["mtp_detected"])
         self.assertTrue(report["usb_kindle_detected"])
+        self.assertEqual(report["usb_devices"][0]["device_code"], "3KM")
+        self.assertEqual(report["usb_devices"][0]["serial_prefix"], "G093KM12")
         guidance_joined = " ".join(report["mtp_probe"]["guidance"])
         self.assertIn("MTP", guidance_joined)
 
@@ -232,6 +424,7 @@ class TestInspectKindle(unittest.TestCase):
             "  Kindle Scribe:\n"
             "    Product ID: 0x9981\n"
             "    Vendor ID: 0x1949 (Amazon)\n"
+            "    Serial Number: G0027J1234567890\n"
         )
         fake_proc = mock.Mock(stdout=fake_spusb, stderr="", returncode=0)
 
@@ -244,6 +437,7 @@ class TestInspectKindle(unittest.TestCase):
         self.assertEqual(code, inspect_kindle.EXIT_NOT_FOUND)
         self.assertTrue(report["usb_kindle_detected"])
         self.assertTrue(report["mtp_detected"])
+        self.assertEqual(report["usb_devices"][0]["device_code"], "27J")
         guidance_joined = " ".join(report["mtp_probe"]["guidance"])
         self.assertIn("system_profiler SPUSBDataType", guidance_joined)
         self.assertIn("0x1949", guidance_joined)
@@ -251,7 +445,7 @@ class TestInspectKindle(unittest.TestCase):
     def test_invalid_explicit_path_returns_error(self):
         missing = self.tmp_path / "does_not_exist"
         code, stdout, _ = run_cli_in_process(
-            inspect_kindle, ["--path", str(missing), "--json"]
+            inspect_kindle, ["--path", str(missing), "--no-usb-probe", "--json"]
         )
         self.assertEqual(code, inspect_kindle.EXIT_ERROR)
         data = json.loads(stdout)
@@ -260,7 +454,7 @@ class TestInspectKindle(unittest.TestCase):
     def test_subprocess_cli_smoke(self):
         kindle = create_mock_kindle(self.tmp_path / "cli_kindle")
         proc = subprocess.run(
-            [sys.executable, str(INSPECT_SCRIPT), "--path", str(kindle), "--json"],
+            [sys.executable, str(INSPECT_SCRIPT), "--path", str(kindle), "--no-usb-probe", "--json"],
             capture_output=True,
             text=True,
             check=False,

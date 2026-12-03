@@ -22,11 +22,11 @@ Walk the user safely through checking, backing up, jailbreaking, and setting up 
   - **Model / Serial:** Read automatically from `inspect_kindle.py` (`device_identity.device_code` / `serial_prefix`, or top-level `usb_devices` / `mtp_probe.device_identities`) and map against live `models.json`. **Only** ask the user for their serial prefix or model if USB detection returned `detected: false`.
   - **Registration & Lockscreen Ads:** Check live `jailbreaks.json` first. **Only** ask about Amazon registration or lockscreen ads if the top matching exploit actually requires them (`WinterBreak` / `SpringBreak` require registration; `AdBreak` requires registration + ads — check `has_ad_assets` as an ad hint first). If a registration-free, ad-free exploit matches (**WinterBreak2**, **SpiderCat**, **Véra**, **Nosebleed**, **Sanctuary**, **Shadow**), **do NOT ask about registration or ads at all.**
   - **Empty `documents/`:** If `documents.file_count == 0`, silently skip backup without mentioning it.
-- **Short, direct prompts only:**
+- **Short, direct prompts + transparent pre-write confirmation:**
   - When you need information from the user, output **only** a 1-line status + the direct question(s). No preamble paragraphs, and no eject warnings unless the user actually needs to unplug to check Device Info.
-  - When everything is auto-inferred and a jailbreak matches cleanly, output just **2–3 short lines**, for example:
+  - Before writing ANY files to the Kindle, keep the prompt to **2–3 short lines** AND explicitly name **the exact files/folders to be copied and the exact destination path**, for example:
     > Detected: **Kindle 8th Gen (KT3)** on `5.16.2.1.1` — compatible with **WinterBreak2** (no Amazon account or ads needed).
-    > Ready for me to download & copy the WinterBreak2 files onto your Kindle?
+    > Ready to download `wb2.zip` and copy `winterbreak2/dialoger.html` -> `/Volumes/Kindle/winterbreak2/`?
   - Keep every subsequent turn equally crisp: **1 short line per physical tap**, then wait for the user's reply.
 
 ## Non-Negotiable Safety Rules
@@ -35,18 +35,18 @@ Walk the user safely through checking, backing up, jailbreaking, and setting up 
 2. **Read-only inspect first; back up before writing.** Never stage files, create filler, or delete anything until the Kindle has been inspected and any non-empty `documents/` folder (books + `My Clippings.txt`) has been backed up and verified.
 3. **Never attempt firmware downgrades or mismatched exploits.** You cannot downgrade an unjailbroken Kindle. If the live wizard shows no jailbreak for the user's model/firmware, **stop immediately** and offer the no-jailbreak guide.
 4. **One physical tap at a time.** When the user is interacting with the Kindle screen, give **one** clear physical action per turn and wait for confirmation before giving the next step.
-5. **Never advise a blind factory reset on a jailbroken Kindle.** Resetting while OTA binaries are renamed can strand the device in an "Update Failed" state (especially on legacy `renameotabin` stacks). Always check the reset rules first.
-6. **Legal sources only.** When recommending book catalogs for KOReader, recommend only DRM-free personal libraries and legal public-domain OPDS feeds (Standard Ebooks, Project Gutenberg).
+5. **Never advise a blind factory reset on a jailbroken Kindle.** Resetting while OTA binaries are renamed can strand the device in an "Update Failed" state (especially on legacy `renameotabin` stacks). Always check the reset rules and verify MD5 checksums on any stock `.bin` firmware first.
+6. **Legal sources only.** When recommending book catalogs for KOReader, recommend only DRM-free personal libraries and legal public-domain sources (free **Project Gutenberg** OPDS catalog; **Standard Ebooks** offers free browser EPUBs while its OPDS feed requires Patrons Circle).
 
 ---
 
 ## Bundled Scripts & References
 
-All scripts use **Python 3.8+ standard library only** (zero external `pip` dependencies). Paths below are relative to this skill directory:
+All scripts use **Python 3.8+ standard library only** (zero external `pip` dependencies). If Python 3.8+ is missing (common on Windows where `python` opens the Microsoft Store stub), either help install Python from [python.org](https://www.python.org/downloads/), run the equivalent read-only inspection and dotfile-safe copy via native OS commands following the exact same safety rules, or link the user to the manual [kindlemodding.org](https://kindlemodding.org/jailbreak-wizard.html) wizard. Paths below are relative to this skill directory:
 
 - **Scripts:**
   - [scripts/inspect_kindle.py](./scripts/inspect_kindle.py) — Strictly read-only inspector (auto-discovers USB Mass Storage Kindles, reads USB serial/device code, parses `system/version.txt`, checks `system/.assets`, free space, `documents/` count, and mod markers, and probes OS USB/MTP when no drive mounts).
-  - [scripts/backup_and_stage.py](./scripts/backup_and_stage.py) — Safety-gated helper (`backup`, `stage-zip`, `fill-storage`, `clean-filler`) that refuses non-Kindle drives, preserves hidden dotfiles, blocks zip-slip/symlinks, and verifies file sizes.
+  - [scripts/backup_and_stage.py](./scripts/backup_and_stage.py) — Safety-gated helper (`backup`, `stage-zip`, `fill-storage`, `clean-filler`) enforcing real volume-mount verification (`<= 64 GiB`, non-system-drive, plus `system/version.txt` for `fill-storage`), dotfile preservation, zip-slip/symlink blocking, and size verification.
 - **References (read silently on demand for each phase):**
   - [references/os-usb-and-mtp.md](./references/os-usb-and-mtp.md) — Cross-platform USB cable checks, mount points, hidden dotfiles pitfalls, safe-eject commands, and full MTP workflows (Windows Explorer, macOS OpenMTP, Linux GVfs/`jmtpfs`).
   - [references/compatibility-and-exploits.md](./references/compatibility-and-exploits.md) — Model/serial decoding, EOL vs. active firmware matrix, modern `hdnext`/`jb.sh` exploits vs. legacy stacks, OTA rules, and safe unjailbreak procedures.
@@ -60,7 +60,7 @@ Execute each step in order. Do not skip safety gates, and follow **Communication
 
 ### Step 1: Silently Inspect the Kindle (Read-Only)
 
-1. Run the strictly read-only inspector silently from the skill directory (use `python` on Windows if `python3` is unavailable):
+1. Run the strictly read-only inspector silently from the skill directory (use `python` on Windows if `python3` is unavailable; if Python 3.8+ is missing or opens the Microsoft Store stub, fall back cleanly as noted in **Bundled Scripts & References**):
    ```bash
    python3 scripts/inspect_kindle.py --json
    ```
@@ -88,7 +88,7 @@ Execute each step in order. Do not skip safety gates, and follow **Communication
    If the live wizard reports no available jailbreak (e.g., unsupported 2025/2026 models or newly patched firmware):
    - **Stop immediately.** Do not test mismatched exploits or suggest downgrading.
    - In 2–3 short lines, report the model/firmware status and offer: (a) Airplane Mode + storage filler to freeze firmware for a future exploit, and (b) the **No-Jailbreak Fallback Guide** in [references/koreader-and-post-jailbreak.md](./references/koreader-and-post-jailbreak.md) (Send to Kindle, Calibre, native `/fonts`).
-5. **Happy Path Reply:** If everything is resolved and compatible, send just **2–3 short lines** summarizing the detected model, firmware, and matching exploit, and ask to proceed (e.g., backing up books if `documents.file_count > 0` and staging the payload).
+5. **Happy Path Reply:** If everything is resolved and compatible, send just **2–3 short lines** summarizing the detected model, firmware, and matching exploit, and explicitly naming the exact files/folders and destination path you plan to write (plus backup if `documents.file_count > 0`) to confirm before writing.
 
 ### Step 3: Back Up Books & Clippings (Skip Silently If Empty)
 
@@ -115,24 +115,25 @@ Check EOL status and exploit exceptions in [references/compatibility-and-exploit
        ```bash
        python3 scripts/backup_and_stage.py fill-storage --kindle "<KINDLE_PATH>" --leave-mb 75
        ```
-       *(Writes safe, reversible chunks inside `<KINDLE_PATH>/.ota_filler/`. Optional flags: `--chunk-mb 50`, `--max-fill-mb <N>`, `--json`.)*
+       *(Writes safe, reversible chunks inside `<KINDLE_PATH>/.ota_filler/` after verifying a real `<= 64 GiB` non-system Kindle volume with `system/version.txt`. Optional flags: `--chunk-mb 50`, `--max-fill-mb <N>`, `--json`.)*
      - **MTP Kindles:** Guide the user briefly to copy MTP dummy files (see [references/compatibility-and-exploits.md](./references/compatibility-and-exploits.md) & [references/os-usb-and-mtp.md](./references/os-usb-and-mtp.md)) until ~50–90 MB remains free.
 
 ### Step 5: Download Verified Official Payload & Stage Safely (Preserving Dotfiles)
 
 1. Confirm the exact payload format and official download URL from the live `kindlemodding.org` exploit page (e.g., `github.com/KindleModding/...` releases).
    - *Note:* PC-free browser exploits (**Véra**, **Sanctuary**) skip USB file staging and jump directly to Step 6. Single-file sideloads (e.g., **SpiderCat** `spidercat.azw3` → `documents/`) and custom-workflow exploits (**SpringBreak**, **Shadow**, and **AdBreak**, which patches a local copy of `system/.assets` rather than extracting to Kindle root) follow their live `kindlemodding.org` guide.
-2. **For root-extracted `.zip` payloads on USB Mass Storage Kindles (e.g., WinterBreak2 `wb2.zip`, Nosebleed `nosebleed.zip`):**
-   - Run `--dry-run` first, then stage with `stage-zip` (validates against zip-slip/symlinks, extracts locally first, copies **all hidden dotfiles/dot-directories** such as `.active_content_sandbox`, and verifies byte sizes):
+2. **Pre-Write Confirmation:** Before copying any payload to the Kindle, show 1 concise confirmation line listing the exact files/folders and exact destination path (for `.zip` payloads, use `--dry-run` output to know the exact file list, e.g., `Ready to copy winterbreak2/dialoger.html -> /Volumes/Kindle/winterbreak2/?`) unless the user already approved that exact copy in Step 2.
+3. **For root-extracted `.zip` payloads on USB Mass Storage Kindles (e.g., WinterBreak2 `wb2.zip`, Nosebleed `nosebleed.zip`):**
+   - Run `--dry-run` first, then stage with `stage-zip` (enforces real volume-mount verification, blocks zip-slip/symlinks, extracts locally first, copies **all hidden dotfiles/dot-directories** such as `.active_content_sandbox`, and verifies byte sizes):
      ```bash
      python3 scripts/backup_and_stage.py stage-zip --zip "<LOCAL_ZIP_PATH>" --kindle "<KINDLE_PATH>" --dry-run
      python3 scripts/backup_and_stage.py stage-zip --zip "<LOCAL_ZIP_PATH>" --kindle "<KINDLE_PATH>"
      ```
-3. **For `.tar.gz` payloads (e.g., WinterBreak) or MTP Kindles:**
+4. **For `.tar.gz` payloads (e.g., WinterBreak) or MTP Kindles:**
    - Read [references/os-usb-and-mtp.md](./references/os-usb-and-mtp.md) Section 2B & Section 3.
    - Always extract to a **local temporary folder** on the computer first (never directly onto the Kindle).
    - Reveal and preserve hidden dotfiles (`Cmd+Shift+.` / `cp -a src/. dest/` on macOS, `Ctrl+H` / `cp -a src/. dest/` on Linux, **View → Show → Hidden items** / `Copy-Item -Force` on Windows, or hidden files enabled in OpenMTP). **Never use `cp -r src/* dest/`.**
-4. **Validation Gate:** Silently verify the staged manifest — especially any hidden folders like `.active_content_sandbox` — landed on the Kindle root before ejecting.
+5. **Validation Gate:** Silently verify the staged manifest — especially any hidden folders like `.active_content_sandbox` — landed on the Kindle root before ejecting.
 
 ### Step 6: Safe Eject & One-Tap-at-a-Time On-Device Execution
 
@@ -162,7 +163,7 @@ Read [references/koreader-and-post-jailbreak.md](./references/koreader-and-post-
    - If the Kindle is on a legacy stack without KPM (or installing offline), follow Section 2 of [references/koreader-and-post-jailbreak.md](./references/koreader-and-post-jailbreak.md) and match the exact KOReader architecture (`koreader-kindlehf` for FW `>= 5.16.3`, `koreader-kindlepw2` for `< 5.16.3`, `koreader-kindle` for legacy devices).
 3. **Offer Quick Wins (keep it brief):** Once KOReader opens, ask in 2–3 short lines which upgrade they want next (full steps in [references/koreader-and-post-jailbreak.md](./references/koreader-and-post-jailbreak.md)):
    - **PDF Auto-Crop & Reflow** (+ Forced OCR for scans) & native EPUB/CBZ reading
-   - **Free legal public-domain OPDS catalogs** (Standard Ebooks, Project Gutenberg)
+   - **Free legal public-domain OPDS catalog** (**Project Gutenberg** is free; **Standard Ebooks** offers free browser EPUBs while its OPDS catalog requires Patrons Circle)
    - **Wireless book transfers** (Calibre wireless, Calibre OPDS Content Server, KOReader SSH/SFTP)
    - **Custom / transparent sleep screens**, **custom fonts** (including Devanagari & regional Indic scripts via HarfBuzz), gestures, and local reading stats
 
@@ -172,5 +173,5 @@ If the user ever asks to remove KOReader, unjailbreak, or factory reset a jailbr
 - Note they can uninstall just KOReader (`;kpm uninstall koreader`) without unjailbreaking.
 - Before any factory reset, read Section 4 of [references/koreader-and-post-jailbreak.md](./references/koreader-and-post-jailbreak.md) and Rule B of [references/compatibility-and-exploits.md](./references/compatibility-and-exploits.md):
   1. Explicitly restore OTA binaries first (`ota.sh` / Jobman on modern `hdnext`, or **KUAL → Rename OTA Binaries → Restore** on legacy stacks).
-  2. Flash the matching official stock `.bin` firmware before running Factory Reset.
+  2. Download the matching/newer stock `.bin` firmware from FTVDB, **verify its published MD5 checksum** (`certutil -hashfile <file>.bin MD5` on Windows, `md5 <file>.bin` on macOS, `md5sum <file>.bin` on Linux — required because jailbroken Kindles trust the public jailbreak signing key), then copy and flash it before running Factory Reset.
   3. If they already accidentally reset a jailbroken Kindle, guide them calmly to the official **"Recovering From a Reset"** guide on `kindlemodding.org`.

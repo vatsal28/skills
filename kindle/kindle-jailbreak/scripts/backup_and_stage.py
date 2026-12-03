@@ -38,6 +38,7 @@ EXIT_ERROR = 1
 
 FILLER_DIR_NAME = ".ota_filler"
 WRITE_BUFFER_BYTES = 1024 * 1024  # 1 MiB write buffer
+MAX_KINDLE_VOLUME_BYTES = 64 * (1024 ** 3)  # 64 GiB (largest Kindle ever made is 64 GB)
 
 
 class KindleSafetyError(Exception):
@@ -156,6 +157,78 @@ def validate_kindle_mount(kindle_path: Path) -> Tuple[Path, List[str]]:
         )
 
     return kindle_path, matched
+
+
+def _get_host_system_root() -> Path:
+    """Return the host OS system drive root ('C:\\' on Windows, '/' on POSIX)."""
+    if platform.system() == "Windows":
+        sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/")
+        return Path(f"{sys_drive}\\")
+    return Path("/")
+
+
+def validate_kindle_volume(
+    kindle_path: Path,
+    require_version_txt: bool = False,
+) -> Tuple[Path, List[str]]:
+    """Strict volume-level safety validation for write operations on a Kindle mount.
+
+    Enforces ALL of the following before allowing any write (`stage-zip`,
+    `fill-storage`, `clean-filler`):
+    1. Standard Kindle filesystem markers (`validate_kindle_mount`).
+    2. Optional `system/version.txt` file presence (required for `fill-storage`).
+    3. `os.path.ismount(resolved)` must be True (must be an actual mountpoint root,
+       never a local directory or backup copy on the host disk).
+    4. `os.stat(resolved).st_dev` must differ from BOTH `Path.home()` and the host
+       system root (`C:\\` or `/`).
+    5. Total volume capacity via `shutil.disk_usage(resolved).total` must not exceed
+       64 GiB (`MAX_KINDLE_VOLUME_BYTES`).
+    """
+    resolved, matched = validate_kindle_mount(kindle_path)
+
+    if require_version_txt and not (resolved / "system" / "version.txt").is_file():
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': 'system/version.txt' is required "
+            "for storage-filling operations on USB Mass Storage Kindles."
+        )
+
+    if not os.path.ismount(str(resolved)):
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': path is not an independent mounted volume "
+            "root (os.path.ismount is False). Point --kindle at the actual Kindle USB mount "
+            "(e.g. E:\\, /Volumes/Kindle, or /media/<user>/Kindle), never a local folder."
+        )
+
+    try:
+        target_dev = os.stat(resolved).st_dev
+        home_dev = os.stat(Path.home().resolve()).st_dev
+        sys_dev = os.stat(_get_host_system_root()).st_dev
+    except OSError as exc:
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': could not verify filesystem device ID: {exc}"
+        )
+
+    if target_dev == sys_dev or target_dev == home_dev:
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': target resides on the same filesystem "
+            f"device as the host OS or home directory (st_dev={target_dev})."
+        )
+
+    try:
+        usage = shutil.disk_usage(resolved)
+    except OSError as exc:
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': could not query volume size: {exc}"
+        )
+
+    if usage.total > MAX_KINDLE_VOLUME_BYTES:
+        total_gib = round(usage.total / (1024 ** 3), 1)
+        raise KindleSafetyError(
+            f"Refusing to operate on '{resolved}': volume size ({total_gib} GiB) exceeds the "
+            "64 GiB maximum Kindle capacity limit. Verify --kindle points to a Kindle USB drive."
+        )
+
+    return resolved, matched
 
 
 def _has_hidden_segment(rel_posix_path: str) -> bool:
@@ -436,7 +509,10 @@ def cmd_stage_zip(
 ) -> Dict[str, Any]:
     """Safely extract *zip_arg* to a temp dir first, then copy all files to Kindle."""
     zip_path = _normalize_input_path(zip_arg)
-    kindle_path, markers = validate_kindle_mount(_normalize_input_path(kindle_arg))
+    kindle_path, markers = validate_kindle_volume(
+        _normalize_input_path(kindle_arg),
+        require_version_txt=False,
+    )
 
     with tempfile.TemporaryDirectory(prefix="kindle_stage_") as tmp_dir_str:
         extract_root = Path(tmp_dir_str).resolve()
@@ -537,14 +613,19 @@ def cmd_fill_storage(
     if max_fill_mb is not None and max_fill_mb < 0:
         raise KindleSafetyError("--max-fill-mb must be >= 0.")
 
-    kindle_path, markers = validate_kindle_mount(_normalize_input_path(kindle_arg))
+    kindle_path, markers = validate_kindle_volume(
+        _normalize_input_path(kindle_arg),
+        require_version_txt=True,
+    )
 
     mb = 1024 * 1024
     usage_before = shutil.disk_usage(kindle_path)
     leave_bytes = leave_mb * mb
-    target_fill_bytes = max(0, usage_before.free - leave_bytes)
+    volume_cap_bytes = min(usage_before.total, MAX_KINDLE_VOLUME_BYTES)
+    effective_cap_bytes = volume_cap_bytes
     if max_fill_mb is not None:
-        target_fill_bytes = min(target_fill_bytes, max_fill_mb * mb)
+        effective_cap_bytes = min(effective_cap_bytes, max_fill_mb * mb)
+    target_fill_bytes = min(max(0, usage_before.free - leave_bytes), effective_cap_bytes)
 
     filler_dir = kindle_path / FILLER_DIR_NAME
     created_files: List[Dict[str, Any]] = []
@@ -616,7 +697,10 @@ def cmd_fill_storage(
 
 def cmd_clean_filler(kindle_arg: str) -> Dict[str, Any]:
     """Remove ``<kindle>/.ota_filler/`` and reclaim disk space."""
-    kindle_path, markers = validate_kindle_mount(_normalize_input_path(kindle_arg))
+    kindle_path, markers = validate_kindle_volume(
+        _normalize_input_path(kindle_arg),
+        require_version_txt=False,
+    )
     filler_dir = kindle_path / FILLER_DIR_NAME
     mb = 1024 * 1024
 

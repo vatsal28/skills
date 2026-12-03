@@ -94,11 +94,12 @@ Fixed-layout PDFs are painful on stock Kindles; KOReader fixes them in two ways:
 **OPDS** lets you browse and download DRM-free books straight to your Kindle over Wi-Fi.
 - **How to open:** In KOReader's File Browser, tap **Search (Magnifying Glass icon) → OPDS catalog**.
 - **How to add a catalog:** Tap **`+`** (top-left), enter a name and feed URL:
-  - **Standard Ebooks** (meticulously typeset public-domain classics):
-    `https://standardebooks.org/feeds/opds`
-    *(Note: Standard Ebooks may require Patrons Circle credentials for certain feeds; check [standardebooks.org](https://standardebooks.org/) if prompted.)*
-  - **Project Gutenberg**:
+  - **Project Gutenberg (Free OPDS catalog):**
     `https://m.gutenberg.org/ebooks.opds/`
+    *(Note: Project Gutenberg's OPDS feed occasionally experiences brief maintenance windows—retry later if it temporarily times out.)*
+  - **Standard Ebooks (Patrons Circle required for OPDS):**
+    `https://standardebooks.org/feeds/opds`
+    *(Important: Standard Ebooks' OPDS catalog is **not free**—it requires a **Patrons Circle** membership. Only their New Releases RSS/Atom feed and individual EPUB downloads via a web browser on [standardebooks.org](https://standardebooks.org/) are free.)*
 - **Personal servers:** You can also point OPDS at your own **Calibre Content Server** (`http://<your-computer-ip>:8080/opds`), Kavita, Komga, or Calibre-Web.
 
 ### 4. Wireless Book Transfers (Calibre Wireless, OPDS, and SSH/SFTP)
@@ -147,7 +148,12 @@ Never blindly tap **Settings → Device Options → Factory Reset** on a jailbro
 ### Full Unjailbreak (Returning 100% to Stock)
 Follow the official order from [kindlemodding.org/jailbreaking/faq/unjailbreaking.html](https://kindlemodding.org/jailbreaking/faq/unjailbreaking.html):
 1. **Restore OTA binaries first:** Run the **`ota.sh` scriptlet** or **Jobman → "Enable OTA Updates"** on `hdnext` (or **KUAL → Rename OTA Binaries → Restore** on legacy stacks).
-2. **Install matching or newer official stock `.bin` firmware:** Download the official Amazon stock `.bin` for your exact Kindle model (e.g., via FTVDB / Amazon support), copy it to the Kindle USB root, safely eject, and run **Update Your Kindle** (or reboot to apply) to overwrite remaining jailbreak modifications.
+2. **Download and verify the matching or newer official stock `.bin` firmware:** Download the official Amazon stock `.bin` for your exact Kindle model (e.g., via FTVDB / Amazon support).
+   - **Security check (MANDATORY): Always verify the published MD5 hash before copying the `.bin` to the Kindle.** Because a jailbroken Kindle trusts the public jailbreak signing key, a tampered `.bin` would still install. Compare the output against the MD5 published on FTVDB:
+     - **Windows:** `certutil -hashfile <file>.bin MD5`
+     - **macOS:** `md5 <file>.bin`
+     - **Linux:** `md5sum <file>.bin`
+   - Once the MD5 matches, copy the `.bin` to the Kindle USB root, safely eject, and run **Update Your Kindle** (or reboot to apply) to overwrite remaining jailbreak modifications.
 3. **Perform a Factory Reset last:** After the clean stock firmware update finishes, run **Settings → Device Options → Factory Reset**.
    - **Warning:** Installing newer stock firmware hands control back to Amazon and may **permanently prevent re-jailbreaking** if the firmware patches known exploits.
 

@@ -20,7 +20,7 @@ import tempfile
 import unittest
 import zipfile
 from collections import namedtuple
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -491,6 +491,49 @@ class TestBackupAndStage(unittest.TestCase):
                 zf.writestr(zi, sym_target)
         return zpath
 
+    @contextmanager
+    def _mock_kindle_volume(self, kindle_path: Path, usage=None, usage_side_effect=None):
+        """Simulate *kindle_path* being an isolated <=64 GiB mounted USB Kindle volume."""
+        Usage = namedtuple("Usage", ["total", "used", "free"])
+        mb = 1024 * 1024
+        default_usage = Usage(total=4096 * mb, used=3584 * mb, free=512 * mb)
+
+        target_norm = os.path.normcase(os.path.abspath(str(kindle_path.resolve())))
+        real_ismount = os.path.ismount
+        real_stat = os.stat
+        fake_kindle_dev = 0x7FFF1949
+
+        def fake_ismount(path_str):
+            try:
+                if os.path.normcase(os.path.abspath(os.fspath(path_str))) == target_norm:
+                    return True
+            except (OSError, TypeError):
+                pass
+            return real_ismount(path_str)
+
+        def fake_stat(path_arg, *args, **kwargs):
+            st = real_stat(path_arg, *args, **kwargs)
+            try:
+                if not isinstance(path_arg, int) and os.path.normcase(os.path.abspath(os.fspath(path_arg))) == target_norm:
+                    m = mock.Mock(wraps=st)
+                    m.st_dev = fake_kindle_dev
+                    m.st_mode = st.st_mode
+                    m.st_size = st.st_size
+                    return m
+            except (OSError, TypeError):
+                pass
+            return st
+
+        disk_kwargs = (
+            {"side_effect": usage_side_effect}
+            if usage_side_effect is not None
+            else {"return_value": usage or default_usage}
+        )
+        with mock.patch.object(backup_and_stage.os.path, "ismount", side_effect=fake_ismount), \
+             mock.patch.object(backup_and_stage.os, "stat", side_effect=fake_stat), \
+             mock.patch.object(backup_and_stage.shutil, "disk_usage", **disk_kwargs):
+            yield
+
     def test_backup_documents_and_extra_with_verification(self):
         dest_root = self.tmp_path / "backups"
         code, stdout, stderr = run_cli_in_process(
@@ -558,35 +601,36 @@ class TestBackupAndStage(unittest.TestCase):
             },
         )
 
-        # Dry-run MUST NOT modify the mock Kindle
-        code_dry, out_dry, err_dry = run_cli_in_process(
-            backup_and_stage,
-            ["stage-zip", "--zip", str(exploit_zip), "--kindle", str(self.kindle), "--dry-run", "--json"],
-        )
-        self.assertEqual(code_dry, 0, msg=err_dry)
-        dry_res = json.loads(out_dry)
-        self.assertTrue(dry_res["dry_run"])
-        self.assertEqual(dry_res["file_count"], 4)
-        self.assertEqual(dry_res["hidden_file_count"], 3)
-        self.assertFalse((self.kindle / ".active_content_sandbox").exists())
-        self.assertFalse((self.kindle / ".root_dotfile").exists())
-        self.assertFalse((self.kindle / "winterbreak2").exists())
+        with self._mock_kindle_volume(self.kindle):
+            # Dry-run MUST NOT modify the mock Kindle
+            code_dry, out_dry, err_dry = run_cli_in_process(
+                backup_and_stage,
+                ["stage-zip", "--zip", str(exploit_zip), "--kindle", str(self.kindle), "--dry-run", "--json"],
+            )
+            self.assertEqual(code_dry, 0, msg=err_dry)
+            dry_res = json.loads(out_dry)
+            self.assertTrue(dry_res["dry_run"])
+            self.assertEqual(dry_res["file_count"], 4)
+            self.assertEqual(dry_res["hidden_file_count"], 3)
+            self.assertFalse((self.kindle / ".active_content_sandbox").exists())
+            self.assertFalse((self.kindle / ".root_dotfile").exists())
+            self.assertFalse((self.kindle / "winterbreak2").exists())
 
-        # Actual staging copies ALL files including hidden dotfiles & empty dirs
-        code_real, out_real, err_real = run_cli_in_process(
-            backup_and_stage,
-            ["stage-zip", "--zip", str(exploit_zip), "--kindle", str(self.kindle), "--json"],
-        )
-        self.assertEqual(code_real, 0, msg=err_real)
-        real_res = json.loads(out_real)
-        self.assertFalse(real_res["dry_run"])
-        self.assertTrue(real_res["verified"])
-        self.assertEqual(real_res["file_count"], 4)
-        self.assertEqual(real_res["hidden_file_count"], 3)
-        self.assertIn(
-            ".active_content_sandbox/store/resource/cached/index.html",
-            real_res["hidden_files"],
-        )
+            # Actual staging copies ALL files including hidden dotfiles & empty dirs
+            code_real, out_real, err_real = run_cli_in_process(
+                backup_and_stage,
+                ["stage-zip", "--zip", str(exploit_zip), "--kindle", str(self.kindle), "--json"],
+            )
+            self.assertEqual(code_real, 0, msg=err_real)
+            real_res = json.loads(out_real)
+            self.assertFalse(real_res["dry_run"])
+            self.assertTrue(real_res["verified"])
+            self.assertEqual(real_res["file_count"], 4)
+            self.assertEqual(real_res["hidden_file_count"], 3)
+            self.assertIn(
+                ".active_content_sandbox/store/resource/cached/index.html",
+                real_res["hidden_files"],
+            )
 
         self.assertEqual(
             (self.kindle / ".active_content_sandbox" / "store" / "resource" / "cached" / "index.html").read_bytes(),
@@ -606,23 +650,88 @@ class TestBackupAndStage(unittest.TestCase):
             ("symlink.zip", {"good.txt": b"ok"}, [("link_out", "/etc/passwd")]),
         ]
 
-        for fname, entries, symlinks in malicious_cases:
-            with self.subTest(zip_case=fname):
-                bad_zip = self._create_zip(fname, entries, symlink_entries=symlinks)
-                code, _, stderr = run_cli_in_process(
-                    backup_and_stage,
-                    ["stage-zip", "--zip", str(bad_zip), "--kindle", str(self.kindle)],
-                )
-                self.assertNotEqual(code, 0)
-                self.assertTrue(
-                    "Zip-slip" in stderr or "symbolic link" in stderr,
-                    msg=f"Unexpected error for {fname}: {stderr}",
-                )
-                # Ensure NOTHING from the malicious zip leaked onto Kindle or parent
-                self.assertFalse((self.kindle / "ok.txt").exists())
-                self.assertFalse((self.kindle / "good.txt").exists())
-                self.assertFalse((self.tmp_path / "escaped.txt").exists())
-                self.assertFalse((self.tmp_path / "escaped_win.txt").exists())
+        with self._mock_kindle_volume(self.kindle):
+            for fname, entries, symlinks in malicious_cases:
+                with self.subTest(zip_case=fname):
+                    bad_zip = self._create_zip(fname, entries, symlink_entries=symlinks)
+                    code, _, stderr = run_cli_in_process(
+                        backup_and_stage,
+                        ["stage-zip", "--zip", str(bad_zip), "--kindle", str(self.kindle)],
+                    )
+                    self.assertNotEqual(code, 0)
+                    self.assertTrue(
+                        "Zip-slip" in stderr or "symbolic link" in stderr,
+                        msg=f"Unexpected error for {fname}: {stderr}",
+                    )
+                    # Ensure NOTHING from the malicious zip leaked onto Kindle or parent
+                    self.assertFalse((self.kindle / "ok.txt").exists())
+                    self.assertFalse((self.kindle / "good.txt").exists())
+                    self.assertFalse((self.tmp_path / "escaped.txt").exists())
+                    self.assertFalse((self.tmp_path / "escaped_win.txt").exists())
+
+    def test_unmocked_local_fake_kindle_folder_is_refused_for_writes(self):
+        """Regression test (UNMOCKED): a copied Kindle folder on the host drive MUST be refused."""
+        # self.kindle has real documents/ + system/version.txt, but lives on the host drive (not a mount)
+        sample_zip = self._create_zip("safe.zip", {"payload.txt": b"hello"})
+
+        code_fill, _, err_fill = run_cli_in_process(
+            backup_and_stage, ["fill-storage", "--kindle", str(self.kindle), "--leave-mb", "75"]
+        )
+        self.assertNotEqual(code_fill, 0)
+        self.assertIn("not an independent mounted volume", err_fill)
+        self.assertFalse((self.kindle / ".ota_filler").exists())
+
+        code_stage, _, err_stage = run_cli_in_process(
+            backup_and_stage,
+            ["stage-zip", "--zip", str(sample_zip), "--kindle", str(self.kindle)],
+        )
+        self.assertNotEqual(code_stage, 0)
+        self.assertIn("not an independent mounted volume", err_stage)
+        self.assertFalse((self.kindle / "payload.txt").exists())
+
+        code_clean, _, err_clean = run_cli_in_process(
+            backup_and_stage, ["clean-filler", "--kindle", str(self.kindle)]
+        )
+        self.assertNotEqual(code_clean, 0)
+        self.assertIn("not an independent mounted volume", err_clean)
+
+    def test_volume_guard_rejects_same_st_dev_oversized_volume_and_missing_version(self):
+        Usage = namedtuple("Usage", ["total", "used", "free"])
+        gib = 1024 ** 3
+        sample_zip = self._create_zip("ok.zip", {"payload.txt": b"hi"})
+
+        # 1. Mounted path on same st_dev as host OS/home must be refused
+        with mock.patch.object(backup_and_stage.os.path, "ismount", return_value=True):
+            code_dev, _, err_dev = run_cli_in_process(
+                backup_and_stage, ["fill-storage", "--kindle", str(self.kindle)]
+            )
+            self.assertNotEqual(code_dev, 0)
+            self.assertIn("same filesystem device", err_dev)
+
+        # 2. Volume > 64 GiB (e.g., 128 GiB PC partition) must be refused for fill-storage & stage-zip
+        oversized = Usage(total=128 * gib, used=64 * gib, free=64 * gib)
+        with self._mock_kindle_volume(self.kindle, usage=oversized):
+            code_big, _, err_big = run_cli_in_process(
+                backup_and_stage, ["fill-storage", "--kindle", str(self.kindle)]
+            )
+            self.assertNotEqual(code_big, 0)
+            self.assertIn("64 GiB", err_big)
+
+            code_big_z, _, err_big_z = run_cli_in_process(
+                backup_and_stage,
+                ["stage-zip", "--zip", str(sample_zip), "--kindle", str(self.kindle)],
+            )
+            self.assertNotEqual(code_big_z, 0)
+            self.assertIn("64 GiB", err_big_z)
+
+        # 3. fill-storage requires system/version.txt even on a valid small mounted volume
+        kindle_no_ver = create_mock_kindle(self.tmp_path / "mock_kindle_no_ver", version_text=None)
+        with self._mock_kindle_volume(kindle_no_ver):
+            code_nv, _, err_nv = run_cli_in_process(
+                backup_and_stage, ["fill-storage", "--kindle", str(kindle_no_ver)]
+            )
+            self.assertNotEqual(code_nv, 0)
+            self.assertIn("system/version.txt", err_nv)
 
     def test_fill_storage_refuses_non_kindle_and_system_paths(self):
         # 1. Plain non-Kindle directory
@@ -666,10 +775,9 @@ class TestBackupAndStage(unittest.TestCase):
         fake_usage_before = Usage(total=4096 * mb, used=4016 * mb, free=80 * mb)
         fake_usage_after = Usage(total=4096 * mb, used=4021 * mb, free=75 * mb)
 
-        with mock.patch.object(
-            backup_and_stage.shutil,
-            "disk_usage",
-            side_effect=[fake_usage_before, fake_usage_after],
+        with self._mock_kindle_volume(
+            self.kindle,
+            usage_side_effect=[fake_usage_before, fake_usage_before, fake_usage_after],
         ):
             code, stdout, stderr = run_cli_in_process(
                 backup_and_stage,
@@ -695,31 +803,32 @@ class TestBackupAndStage(unittest.TestCase):
         self.assertEqual((filler_dir / "filler_0003.bin").stat().st_size, 1 * mb)
 
         # Clean filler removes ONLY .ota_filler and leaves Kindle documents untouched
-        code_c, out_c, err_c = run_cli_in_process(
-            backup_and_stage, ["clean-filler", "--kindle", str(self.kindle), "--json"]
-        )
-        self.assertEqual(code_c, 0, msg=err_c)
-        clean_res = json.loads(out_c)
-        self.assertTrue(clean_res["found"])
-        self.assertEqual(clean_res["files_removed"], 4)  # 3 .bin + README.txt
-        self.assertGreaterEqual(clean_res["bytes_reclaimed"], 5 * mb)
-        self.assertFalse(filler_dir.exists())
-        self.assertTrue((self.kindle / "documents" / "My Clippings.txt").is_file())
-        self.assertTrue((self.kindle / "system" / "version.txt").is_file())
+        with self._mock_kindle_volume(self.kindle, usage=fake_usage_before):
+            code_c, out_c, err_c = run_cli_in_process(
+                backup_and_stage, ["clean-filler", "--kindle", str(self.kindle), "--json"]
+            )
+            self.assertEqual(code_c, 0, msg=err_c)
+            clean_res = json.loads(out_c)
+            self.assertTrue(clean_res["found"])
+            self.assertEqual(clean_res["files_removed"], 4)  # 3 .bin + README.txt
+            self.assertGreaterEqual(clean_res["bytes_reclaimed"], 5 * mb)
+            self.assertFalse(filler_dir.exists())
+            self.assertTrue((self.kindle / "documents" / "My Clippings.txt").is_file())
+            self.assertTrue((self.kindle / "system" / "version.txt").is_file())
 
-        # Second clean-filler is idempotent
-        code_c2, out_c2, _ = run_cli_in_process(
-            backup_and_stage, ["clean-filler", "--kindle", str(self.kindle), "--json"]
-        )
-        self.assertEqual(code_c2, 0)
-        self.assertFalse(json.loads(out_c2)["found"])
+            # Second clean-filler is idempotent
+            code_c2, out_c2, _ = run_cli_in_process(
+                backup_and_stage, ["clean-filler", "--kindle", str(self.kindle), "--json"]
+            )
+            self.assertEqual(code_c2, 0)
+            self.assertFalse(json.loads(out_c2)["found"])
 
     def test_fill_storage_skips_when_already_below_leave_mb(self):
         Usage = namedtuple("Usage", ["total", "used", "free"])
         mb = 1024 * 1024
         low_usage = Usage(total=4096 * mb, used=4036 * mb, free=60 * mb)
 
-        with mock.patch.object(backup_and_stage.shutil, "disk_usage", return_value=low_usage):
+        with self._mock_kindle_volume(self.kindle, usage=low_usage):
             code, stdout, stderr = run_cli_in_process(
                 backup_and_stage,
                 ["fill-storage", "--kindle", str(self.kindle), "--json"],

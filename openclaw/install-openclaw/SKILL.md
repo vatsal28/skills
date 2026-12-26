@@ -3,6 +3,7 @@ name: install-openclaw
 description: >-
   Installs and sets up OpenClaw (the open-source personal AI agent) on the
   user's own Mac, Windows or Linux computer, and optionally connects Telegram.
+  Can use the official desktop app or the terminal installer.
   Explains each step in one plain line, says why before asking for any
   permission, answers questions along the way, and never handles the user's
   passwords, API keys or bot tokens. Use when someone wants to install, set up,
@@ -21,7 +22,7 @@ If you can't run commands on the user's computer (for example, you are a chat in
 
 **One line before every step.** Say what you are doing in everyday words, plus the time if it's over 30 seconds. Then do it.
 
-> Step 2 of 6: Installing OpenClaw. This takes a minute or two.
+> Step 2 of 6: Installing OpenClaw. This takes about two minutes.
 
 **Say why before every permission.** Your app will ask the user to approve commands, and the computer may ask too. They will only see a raw command, so send this *before* you trigger the prompt:
 
@@ -53,25 +54,26 @@ Tell them: *"Step 1 of 6: Checking that this computer can run OpenClaw. I'm only
 Mac or Linux:
 
 ```bash
-uname -sm; id -u; node -v; git --version; command -v openclaw claude codex ollama; ls -d ~/.openclaw; df -h ~ | tail -1; free -m || sysctl -n hw.memsize
+uname -sm; sw_vers -productVersion 2>/dev/null; id -u; node -v; git --version; command -v openclaw claude codex ollama
+ls -d ~/.openclaw /Applications/OpenClaw.app; df -h ~ | tail -1; free -m 2>/dev/null || sysctl -n hw.memsize
 ```
 
 Windows:
 
 ```powershell
-[Environment]::OSVersion.VersionString; $env:PROCESSOR_ARCHITECTURE
+[Environment]::OSVersion.VersionString; (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
 [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
 [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
 foreach ($c in 'node','git','claude','codex','ollama') { if (Get-Command $c -EA SilentlyContinue) { & $c --version } else { "$c not found" } }
 Get-Command openclaw.cmd -EA SilentlyContinue | ForEach-Object Source
-Test-Path "$env:USERPROFILE\.openclaw"
+Test-Path "$env:USERPROFILE\.openclaw"; Test-Path "$env:LOCALAPPDATA\OpenClawTray"
 ```
 
 **Running PowerShell from your app:** if your commands go through Bash (Claude Code on Windows does this), Bash breaks anything with a `$` in it. Save the block as a `.ps1` file and run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File thefile.ps1`. Do this for every PowerShell block in this skill.
 
 Things that are "not found" are normal on a new computer. `claude`, `codex` and `ollama` are only there to show which AI the user may already have. On a Mac without developer tools, checking `git` may open an Apple pop-up. See [references/troubleshooting.md](references/troubleshooting.md).
 
-- **OpenClaw is already here:** stop. Run `openclaw --version` and `openclaw gateway status`, tell them what you found, and ask what they want: finish setup (step 3), fix it (troubleshooting), update it (`openclaw update`), or leave it alone. Don't install over it.
+- **OpenClaw is already here,** as a command, a `.openclaw` folder or an app: stop. If there's a command, run `openclaw --version` and `openclaw gateway status`, tell them what you found, and ask what they want: finish setup (step 3), fix it (troubleshooting), update it (`openclaw update`), or leave it alone. Don't install over it.
 - **You are running as root or administrator** (`id -u` prints `0`, or the Windows check prints `True`): ask them to restart your app as their normal user. On a server that only has root, explain this and let them choose.
 - **Less than 1 GB of memory or 1 GB of free disk, or a 32-bit system:** say it won't run well and stop.
 
@@ -80,8 +82,25 @@ Then send **one** short message with the plan and these questions:
 1. *"OpenClaw is an AI agent that can read files and run commands on this computer. Is this your own computer, and are you OK with that?"* If it belongs to an employer or school, they need permission from them first.
 2. *"Which AI should it use?"* A Claude or ChatGPT plan, an API key, or a model running on this computer. OpenClaw is free, but the AI behind it may not be. See the answers file for what each one costs. If they aren't sure, their plan is shown in the settings on claude.ai or chatgpt.com. A Claude plan only works through Claude Code signed in on this computer. If it isn't here, offer to install it from [Anthropic's page](https://code.claude.com/docs/en/quickstart), or suggest another option.
 3. *"Do you want to message it from Telegram? We can also do that later."*
+4. **Mac and Windows only:** *"Would you like the normal desktop app, or the terminal version?"* See below for which one to suggest.
 
 Wait for the answers. Don't install anything before they say yes to the first one.
+
+### App or terminal?
+
+Suggest one, with the reason. The user decides. Don't install both.
+
+| | Desktop app | Terminal |
+| --- | --- | --- |
+| Good for | People who'd rather click than type | Leaving it on all day, for example for Telegram |
+| Works on | macOS 15 or newer, Windows 10 (20H2) or 11 | Those, older Macs and Linux |
+| Keeps running | While the app is open. On a Mac there's a setting to keep it on | In the background from the start |
+
+- **Not technical, on Windows or macOS 26.2 or newer:** suggest the app.
+- **macOS 15.0 to 26.1:** suggest the terminal version, because the newest app doesn't support these Macs.
+- **Linux, or a Mac older than macOS 15:** use the terminal version. Don't ask.
+
+**If they pick the app,** read [references/app.md](references/app.md) and follow it in place of steps 2 to 6. You can download it, check it and open it for them, or give them the official link. **If they pick the terminal,** go on to step 2.
 
 ## Step 2: Install OpenClaw
 
@@ -89,9 +108,12 @@ Pick the row that fits, ask for permission as shown above, and wait for a yes be
 
 | Computer | Use |
 | --- | --- |
-| Mac or Linux with Node 24.16+ (24.x) or 26.1+ | **A.** Standard installer |
-| Mac or Linux with no Node, or any other version | **B.** Installer that needs no admin password |
+| Mac | **B.** Installer that needs no admin password |
+| Linux with Node 24.24+ (24.x) or 26.15.1+ | **A.** Standard installer |
+| Linux with no Node, or any other version | **B.** Installer that needs no admin password |
 | Windows | **C.** Windows installer |
+
+**Give it time.** On a Mac or Linux it takes one to three minutes. On Windows it often takes 5 to 10, so tell the user that. Many agent apps stop a command after two minutes: set a limit of at least 15 minutes, or run it in the background and check on it. If it gets cut off, look at whether it is still running before you start it again.
 
 The installer goes to a file first so that you can look at it. Check that it only downloads from OpenClaw, Node.js, GitHub, npm, or the system's own package manager. If the user worries about viruses, tell them what you checked. Don't promise more than that.
 
@@ -109,7 +131,7 @@ curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh -o /tmp
 bash /tmp/openclaw-install-cli.sh --no-onboard
 ```
 
-**C. Windows.** `Bypass` lets this one script run. It doesn't change the computer's settings.
+**C. Windows.** It installs Node too if that's missing, and Windows may ask the user to approve that. `Bypass` lets this one script run. It doesn't change the computer's settings.
 
 ```powershell
 Invoke-WebRequest -UseBasicParsing https://openclaw.ai/install.ps1 -OutFile "$env:TEMP\openclaw-install.ps1"
@@ -135,7 +157,7 @@ OpenClaw's setup needs a real terminal window, and it's where the user signs in.
 
 Tell them: *"Step 3 of 6: Now you connect your AI. You'll do this in a separate window, because your login should go straight to OpenClaw and not through me."*
 
-On Mac and Windows, open the window for them. If that fails, or on Linux, ask them to open a terminal and paste the command.
+On Mac and Windows, open the window for them. It can take up to 30 seconds to appear. Then ask if they can see it. If they can't, or on Linux, ask them to open a terminal and paste `FULL_PATH_TO_OPENCLAW onboard`. On a Mac, that's the **Terminal** app. On Windows, it's **PowerShell** in the Start menu, and the command is `& 'FULL_PATH_TO_OPENCLAW.CMD' onboard`.
 
 - **Mac:** `printf '#!/bin/bash\n"%s" onboard\n' "FULL_PATH_TO_OPENCLAW" > /tmp/openclaw-setup.command && chmod +x /tmp/openclaw-setup.command && open /tmp/openclaw-setup.command`
 - **Windows** (PowerShell): `Start-Process powershell -ArgumentList '-NoExit','-Command',"& 'FULL_PATH_TO_OPENCLAW.CMD' onboard"`
@@ -161,7 +183,7 @@ Tell them: *"Step 4 of 6: Checking that OpenClaw is running."*
 openclaw gateway status
 ```
 
-**Healthy:** `Runtime: running` and `Connectivity check: ok`. It can take up to a minute after setup or a restart, so wait and try again before you treat it as a problem. If both of those lines are good, ignore the other notes, such as "non-standard" service config or a suggestion to edit system files.
+**Healthy:** `Runtime: running` and `Connectivity check: ok`. It can take up to a minute after setup or a restart, so wait and try again before you treat it as a problem. If both of those lines are good, ignore the other notes, such as "non-standard" service config, a suggestion to edit system files, or Windows advice to use WSL2.
 
 If the service isn't installed, say why you need it, get their OK, and run `openclaw gateway install`, then `openclaw gateway start`.
 
@@ -217,6 +239,6 @@ To remove OpenClaw, follow "Uninstall" in the same file.
 ---
 
 Reference files, if you only downloaded this one:
-`https://raw.githubusercontent.com/vatsal28/skills/install-openclaw-v1.0/openclaw/install-openclaw/references/answers.md` and `.../references/troubleshooting.md`
+`https://raw.githubusercontent.com/vatsal28/skills/install-openclaw-v1.1/openclaw/install-openclaw/references/answers.md`, `.../references/app.md` and `.../references/troubleshooting.md`
 
 Made by [Vatsal Mishra](https://vatsalmishra.org/builds/install-openclaw/). Not an official OpenClaw project.

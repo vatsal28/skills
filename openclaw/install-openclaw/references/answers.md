@@ -13,7 +13,7 @@ Those are best for coding while you sit with them. OpenClaw is meant to stay on,
 [Comparison](https://docs.openclaw.ai/help/faq/what-is-openclaw)
 
 **How long does this take?**
-The install takes 2 to 5 minutes. Signing in and setting up Telegram usually take a few minutes more.
+The install takes about 2 minutes on a Mac or Linux, and 5 to 10 on Windows. Signing in and setting up Telegram usually take a few minutes more.
 [Quick start FAQ](https://docs.openclaw.ai/help/faq-first-run/quick-start)
 
 **Which computer should I use?**
@@ -29,7 +29,7 @@ Yes. A Pi 5, or a Pi 4 with 2 GB or more, works best, with a 64-bit system.
 [Raspberry Pi](https://docs.openclaw.ai/install/raspberry-pi)
 
 **Is there an app instead of the terminal?**
-Yes. Windows has Windows Hub and Mac has a menu bar app. If the user prefers one, link them to it and stop this skill, because the app does its own setup.
+Yes, there are official apps for Mac (macOS 15 or newer) and Windows 10 and 11. Your agent can download and open the right one, or give you the link. See [app.md](app.md).
 [Windows](https://docs.openclaw.ai/platforms/windows), [macOS](https://docs.openclaw.ai/platforms/macos)
 
 ## Cost and AI accounts
@@ -95,7 +95,7 @@ OpenClaw isn't on your computer yet, so it has to be downloaded like any other a
 It's a safety feature of the agent app you're using. You can approve each one, and you don't need to turn on "always allow" for this.
 
 **Why does it have to run in the background?**
-So it can answer after you close the window. It starts when you log in. `openclaw gateway stop` turns it off until the next login or restart, and `openclaw gateway uninstall` keeps it off without deleting your settings.
+So it can answer after you close the window. It starts with your computer or when you log in. `openclaw gateway stop` turns it off until the next login or restart, and `openclaw gateway uninstall` keeps it off without deleting your settings.
 [Gateway service](https://docs.openclaw.ai/cli/gateway/service)
 
 **Why do I type my login in a separate window?**

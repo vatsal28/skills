@@ -1,5 +1,7 @@
 # Troubleshooting
 
+For the desktop app, see "Problems" in [app.md](app.md).
+
 Find the symptom, tell the user what it means in one line, and ask before you change anything. These commands only read, so start with them:
 
 ```bash
@@ -22,6 +24,7 @@ openclaw channels status --probe
 | The Mac installer wants Homebrew or an admin account | It's trying to install Node or Git | Use installer B in step 2 |
 | A Mac pop-up about "command line developer tools" | Apple's free tools, which include Git, are missing | Tell the user it's from Apple, ask them to click **Install**, and wait until it finishes |
 | Git is missing on Linux | Installing it needs an admin password, and installer B would ask for it where the user can't type it | Before you run B, give the user the command for their system to run in their own window, for example `sudo apt install git` |
+| The installer stops after about two minutes with no error | Your app cut it off. Windows often needs 5 to 10 minutes | Check whether it's still running. If not, run it again with a longer limit |
 | Windows: `running scripts is disabled` | Windows blocked `openclaw.ps1` | Use `openclaw.cmd`. Don't change the policy |
 | Windows: `npm error spawn git` | Git is missing | Ask, then install Git for Windows and run the installer again |
 | `Unsupported Node` or a Node security warning | Node is too old | Use installer B on Mac or Linux. On Windows, run the installer again |

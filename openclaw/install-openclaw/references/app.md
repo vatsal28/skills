@@ -1,8 +1,8 @@
 # The app route (Mac and Windows)
 
-OpenClaw's official desktop apps bring everything they need, so there is no Node to install and no terminal to use. You can do the downloading, checking and opening. The user clicks through setup and signs in.
+OpenClaw's official desktop apps bring everything they need, so there is no Node to install and no terminal to use. You do the downloading and checking. The user opens it, clicks through setup and signs in.
 
-Do step 1 of SKILL.md first. Use the same rules: one plain line before each step, the reason before every permission, and no secrets in this chat.
+Do step 1 of SKILL.md first. Use the same rules: one plain line before each step, the reason before every permission, one action at a time, and no secrets in this chat. Keep the same count of 6: download (2), setup (3), first reply (4), Telegram (5), safety check (6).
 
 ## Which download
 
@@ -24,7 +24,7 @@ Don't use GitHub's "latest release" link for the Mac app. The newest OpenClaw re
 
 ## Download and open it: Mac
 
-Ask first: *"I need your OK to download the official OpenClaw app (about 300 MB) and put it in your Applications folder. Why: that's the app you'll use. You may see a few prompts."* If `/Applications/OpenClaw.app` is already there, stop and ask what they want.
+If they didn't already say yes in step 1, ask: *"I need your OK to download the official OpenClaw app (about 300 MB) and put it in your Applications folder. Why: that's the app you'll use."* Mention that they may see a few prompts. If `/Applications/OpenClaw.app` is already there, stop and ask what they want.
 
 For macOS 26.2 or newer, this prints the right link. For an older Mac, set `URL` to the link in the table.
 
@@ -56,9 +56,11 @@ hdiutil detach /tmp/openclaw-dmg
 open -a /Applications/OpenClaw.app
 ```
 
+Ask if they can see it. If they can't, they open **Finder**, click **Applications**, and double-click **OpenClaw**.
+
 ## Setup on a Mac
 
-Tell them what they'll see. Labels can differ a little between versions.
+Guide them through these one at a time, and wait for each. Labels can differ a little between versions.
 
 1. *"OpenClaw is an app downloaded from the Internet"*: this is Apple's normal check. Click **Open**.
 2. *"Allow OpenClaw to find devices on local networks?"*: **Don't Allow** is fine. It's only needed to reach an OpenClaw on another computer.
@@ -70,25 +72,25 @@ Tell them what they'll see. Labels can differ a little between versions.
 
 After setup, the command for the checks in SKILL.md is `~/.openclaw/bin/openclaw`.
 
-## Download and open it: Windows
+## Download it: Windows
 
-Ask first: *"I need your OK to download the official OpenClaw app (about 170 MB) and open its installer. Why: that's the app you'll use. It doesn't need an administrator."*
+If they didn't already say yes in step 1, ask: *"I need your OK to download the official OpenClaw app (about 170 MB) to your Downloads folder and check that it's genuine. Why: that's the app you'll use. It doesn't need an administrator."*
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
 $a = if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-$f = "$env:TEMP\OpenClawCompanion-Setup-$a.exe"
+$f = Join-Path (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path "OpenClawCompanion-Setup-$a.exe"
 Invoke-WebRequest -UseBasicParsing "https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-$a.exe" -OutFile $f
-$s = Get-AuthenticodeSignature $f; "$($s.Status) | $($s.SignerCertificate.Subject)"
+$s = Get-AuthenticodeSignature $f; "$($s.Status) | $($s.SignerCertificate.Subject)"; $f
 ```
 
-Go on only if it prints `Valid` and `O=OpenClaw Foundation`. If not, don't open it. Delete the file and tell the user. Then open the installer for them:
+Go on only if it prints `Valid` and `O=OpenClaw Foundation`. If not, delete the file and tell the user.
 
-```powershell
-Start-Process (Get-ChildItem "$env:TEMP\OpenClawCompanion-Setup-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
-```
+**Don't start the installer yourself.** In some agent apps, such as Antigravity, it opens where nobody can see it. Say: *"The app is downloaded, and it really comes from OpenClaw. Open File Explorer (the yellow folder), click Downloads, and double-click **OpenClawCompanion-Setup**. Tell me what you see."*
 
 ## Setup on Windows
+
+Guide them through these one at a time, and wait for each.
 
 1. If a blue *"Windows protected your PC"* box appears, they click **More info** and check that the publisher is **OpenClaw Foundation** before choosing **Run anyway**. If it says anything else, they stop.
 2. They click through the installer. **OpenClaw setup** opens by itself. If not, it's **OpenClaw Companion** in the Start menu.
@@ -107,7 +109,7 @@ There is usually no `openclaw` command in Windows after this route, because Open
 Do these in place of steps 4 to 6 in SKILL.md.
 
 1. **Does it work?** Ask them to say "hi" in the app. Don't call it done until they say it replied. On a Mac you can also run `~/.openclaw/bin/openclaw gateway status`.
-2. **Telegram, if they want it:** they make a bot with @BotFather as in step 5, then open **Settings → Channels** in the OpenClaw dashboard and paste the token there. On Windows, `openclaw://dashboard/channels` opens that page. The token never goes into this chat.
+2. **Telegram, if they want it:** they make a bot with @BotFather as in step 5, then open **Settings → Channels** in the OpenClaw dashboard and paste the token there. On Windows, they can press Windows+R and enter `openclaw://dashboard/channels` to get to that page. The token never goes into this chat.
 3. **Safety check:** on a Mac, run `~/.openclaw/bin/openclaw security audit`. On Windows, they open **Command Center** from the icon near the clock and tell you if it shows a problem. If you couldn't run the audit, say so.
 4. **Clean up:** delete the installer file you downloaded, and say that's what you're doing.
 
@@ -124,6 +126,7 @@ In the summary, replace the terminal commands with what they'll really use:
 | Mac: "requires macOS 26.2 or later", or `error -10825` when you open it | Wrong version for this Mac. Use the table above, or the terminal route |
 | Mac: "OpenClaw app update required" | A newer OpenClaw was already set up here. They click **Open Downloads** and get a newer app. Don't delete their data |
 | Mac: setup fails | They click **Try again** or **Retry setup**. If it still fails, reinstall the app |
+| Windows: "I can't see the installer" | Don't start it again yourself. They double-click it in Downloads. If a hidden copy is still running from before, close it first: `Get-Process OpenClawCompanion-Setup* \| Stop-Process` |
 | Windows: no icon near the clock | Look behind the `^` arrow, or open **OpenClaw Companion** from the Start menu |
 | Windows: "WebView2 Runtime is missing" | Install it from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) |
 | Windows: local setup fails | They click **Open log file** in the setup window. The usual causes are WSL or virtualization turned off, or a blocked Microsoft Store. The terminal route also works |
@@ -133,7 +136,7 @@ In the summary, replace the terminal commands with what they'll really use:
 
 Only when the user asks. Explain that it deletes OpenClaw's settings, memory and chats, and wait for a clear yes.
 
-- **Mac:** quit OpenClaw. Show what would go with `~/.openclaw/bin/openclaw uninstall --dry-run --all`, then run it with `--all --yes --non-interactive`. It removes the app too.
+- **Mac:** quit OpenClaw. Show what would go with `~/.openclaw/bin/openclaw uninstall --dry-run --all --yes --non-interactive`. After a clear yes, run it without `--dry-run`, with `--all --yes --non-interactive`. It removes the app too.
 - **Windows:** **Settings → Apps → Installed apps → OpenClaw Companion → Uninstall**. It asks whether to remove the local gateway as well. **Yes** deletes its data, **No** keeps it.
 
 More: [Mac app](https://docs.openclaw.ai/platforms/macos), [Windows app](https://docs.openclaw.ai/platforms/windows)

@@ -25,6 +25,8 @@ openclaw channels status --probe
 | A Mac pop-up about "command line developer tools" | Apple's free tools, which include Git, are missing | Tell the user it's from Apple, ask them to click **Install**, and wait until it finishes |
 | Git is missing on Linux | Installing it needs an admin password, and installer B would ask for it where the user can't type it | Before you run B, give the user the command for their system to run in their own window, for example `sudo apt install git` |
 | The installer stops after about two minutes with no error | Your app cut it off. Windows often needs 5 to 10 minutes | Check whether it's still running. If not, run it again with a longer limit |
+| The user can't see a window you opened | Your app runs commands on a hidden desktop. Antigravity does this on Windows | Don't open it again. Use the double-click file in step 3 |
+| Windows: Node or another program fails to install, or it hangs | Windows may be asking for approval where nobody can see it | Let the user start the installer, as in step 2 |
 | Windows: `running scripts is disabled` | Windows blocked `openclaw.ps1` | Use `openclaw.cmd`. Don't change the policy |
 | Windows: `npm error spawn git` | Git is missing | Ask, then install Git for Windows and run the installer again |
 | `Unsupported Node` or a Node security warning | Node is too old | Use installer B on Mac or Linux. On Windows, run the installer again |
@@ -64,7 +66,7 @@ More: [Troubleshooting](https://docs.openclaw.ai/help/troubleshooting)
 Only when the user asks. This can't be undone, so go in order:
 
 1. Explain that it deletes OpenClaw's settings, memory and chats, and ask if they want a backup first: `openclaw backup create`. The backup contains their logins, so it must stay private and be saved outside `~/.openclaw`.
-2. Show what would go: `openclaw uninstall --dry-run --all`
+2. Show what would go: `openclaw uninstall --dry-run --all --yes --non-interactive`. Keep `--dry-run` in it: that's what makes it only a preview.
 3. After a clear yes: `openclaw uninstall --all --yes --non-interactive`
 4. Remove the program itself. For installers A and C, run `npm rm -g openclaw`. For installer B, step 3 already removed the command, so only its copy of Node is left: delete the `~/.openclaw` folder. If you added a line to the shell profile, take it out.
 5. Remind them to send `/revoke` to @BotFather and to delete any API key they made for it.
